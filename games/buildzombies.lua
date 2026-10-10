@@ -1203,19 +1203,27 @@ local function getRoadCenterZ()
 				-- 1. Check for RoadGround (seen in StartStage screenshot!)
 				local rg = s:FindFirstChild("RoadGround")
 				if rg then
-					if rg:IsA("BasePart") then return rg.Position.Z end
+					if rg:IsA("BasePart") then return rg.Position.Z, true end
+					if rg:IsA("Model") then
+						local pcf = rg:GetPivot()
+						if pcf and pcf.Position then return pcf.Position.Z, true end
+					end
 					for _, p in ipairs(rg:GetChildren()) do
-						if p:IsA("BasePart") then return p.Position.Z end
+						if p:IsA("BasePart") then return p.Position.Z, true end
 					end
 				end
 				-- 2. Check for Geometry (seen in Stage_1 screenshot!)
 				local geom = s:FindFirstChild("Geometry")
 				if geom then
+					if geom:IsA("Model") then
+						local pcf = geom:GetPivot()
+						if pcf and pcf.Position then return pcf.Position.Z, true end
+					end
 					for _, p in ipairs(geom:GetChildren()) do
 						if p:IsA("BasePart") then
 							local hx, hy, hz = extents(p)
 							if math.max(hx, hz) * 2 > 20 then
-								return p.Position.Z
+								return p.Position.Z, true
 							end
 						end
 					end
@@ -1225,7 +1233,7 @@ local function getRoadCenterZ()
 					if p:IsA("BasePart") then
 						local pn = p.Name:lower()
 						if (pn:find("road") or pn:find("floor") or pn:find("batch_") or pn:find("geometry") or pn:find("slab")) and math.max(p.Size.X, p.Size.Z) > 25 then
-							return p.Position.Z
+							return p.Position.Z, true
 						end
 					end
 				end
@@ -1234,21 +1242,30 @@ local function getRoadCenterZ()
 		for _, s in ipairs(stagesF:GetChildren()) do
 			local rg = s:FindFirstChild("RoadGround")
 			if rg then
+				if rg:IsA("BasePart") then return rg.Position.Z, true end
+				if rg:IsA("Model") then
+					local pcf = rg:GetPivot()
+					if pcf and pcf.Position then return pcf.Position.Z, true end
+				end
 				for _, p in ipairs(rg:GetChildren()) do
-					if p:IsA("BasePart") then return p.Position.Z end
+					if p:IsA("BasePart") then return p.Position.Z, true end
 				end
 			end
 			local geom = s:FindFirstChild("Geometry")
 			if geom then
+				if geom:IsA("Model") then
+					local pcf = geom:GetPivot()
+					if pcf and pcf.Position then return pcf.Position.Z, true end
+				end
 				for _, p in ipairs(geom:GetChildren()) do
-					if p:IsA("BasePart") then return p.Position.Z end
+					if p:IsA("BasePart") then return p.Position.Z, true end
 				end
 			end
 			for _, p in ipairs(s:GetDescendants()) do
 				if p:IsA("BasePart") then
 					local pn = p.Name:lower()
 					if (pn:find("floor") or pn:find("road") or pn:find("batch_") or pn:find("track") or pn:find("slab")) and math.max(p.Size.X, p.Size.Z) > 50 then
-						return p.Position.Z
+						return p.Position.Z, true
 					end
 				end
 			end
@@ -1260,12 +1277,12 @@ local function getRoadCenterZ()
 			if p:IsA("BasePart") then
 				local pn = p.Name:lower()
 				if (pn:find("road") or pn:find("track") or pn:find("ramp")) and p.Size.X > 30 then
-					return p.Position.Z
+					return p.Position.Z, true
 				end
 			end
 		end
 	end
-	return 0
+	return 0, false
 end
 
 local function doRun(manual)
@@ -1298,7 +1315,8 @@ local function doRun(manual)
 					local pn = p.Name:lower()
 					local parentName = p.Parent and p.Parent.Name:lower() or ""
 					local isWheel = pn:find("wheel") or pn:find("tire") or parentName:find("wheel") or parentName:find("tire")
-					if not isWheel and p.CanCollide then
+					local isSkidPlate = (p == pp) or pn:find("chassis") or pn:find("floor") or pn:find("skid") or pn:find("base") or pn:find("bottom")
+					if not isWheel and not isSkidPlate and p.CanCollide then
 						p.CanCollide = false
 					end
 				end
@@ -1313,8 +1331,7 @@ local function doRun(manual)
 		end)
 	end
 	applyVehicleNoclip()
-
-	-- ==================== 1. Clear Spawn Bubble & Initial Lift ====================
+-- ==================== 1. Clear Spawn Bubble & Initial Lift ====================
 	-- Clear all obstacles and plot props around spawn bubble (70 studs) so car never clips plot fences or roll stands
 	if CONFIG.ghostObstacles then
 		pcall(function()
@@ -1396,21 +1413,29 @@ local function doRun(manual)
 	local rawOrigin = car:GetAttribute("RunOrigin")
 	local centerZ = rawOrigin and rawOrigin.Z or pp.Position.Z
 	if CONFIG.centerOnStart then
-		local detectedCenterZ = getRoadCenterZ()
-		if detectedCenterZ and math.abs(detectedCenterZ - pp.Position.Z) < 100 then
+		local detectedCenterZ, foundRoad = getRoadCenterZ()
+		if foundRoad then
+			centerZ = detectedCenterZ
+		elseif detectedCenterZ and math.abs(detectedCenterZ - pp.Position.Z) < 400 then
 			centerZ = detectedCenterZ
 		elseif rawOrigin then
 			centerZ = rawOrigin.Z
 		end
 
-		-- Once safely on the open road: gently align to road center without dropping or nose plunge
+		-- Sample exact road surface at (X, centerZ) so vehicle lands smoothly without bottom-out or drop
+		local curCF = car:GetPivot()
+		local sampleY = curCF.Position.Y + 20
+		local roadProbe = workspace:Raycast(Vector3.new(curCF.Position.X, sampleY, centerZ), Vector3.new(0, -50, 0), rayParams)
+		local targetRoadY = roadProbe and roadProbe.Position.Y or (lastGround or curCF.Position.Y)
+
+		-- Once safely on the open road: smoothly align to road center at proper ground height
 		pcall(function()
-			local curCF = car:GetPivot()
 			local flatAxis = Vector3.new(axis.X, 0, axis.Z).Unit
-			local targetPos = Vector3.new(curCF.Position.X, curCF.Position.Y + 0.3, centerZ)
+			local targetPos = Vector3.new(curCF.Position.X, targetRoadY + 2.5, centerZ)
 			car:PivotTo(CFrame.lookAt(targetPos, targetPos + flatAxis))
+			pp.AssemblyAngularVelocity = Vector3.zero
 			local curVel = pp.AssemblyLinearVelocity
-			pp.AssemblyLinearVelocity = flatAxis * 65 + Vector3.new(0, math.clamp(curVel.Y, -1, 1), 0)
+			pp.AssemblyLinearVelocity = flatAxis * 65 + Vector3.new(0, 0, 0)
 		end)
 	end
 	origin = Vector3.new(pp.Position.X, pp.Position.Y, centerZ)
@@ -1458,20 +1483,59 @@ local function doRun(manual)
 
 	local bumperConn = RunService.Heartbeat:Connect(function()
 		if not driving or not pp.Parent then return end
-		if not CONFIG.ghostObstacles then return end
 		pcall(function()
 			local flatAxis = Vector3.new(axis.X, 0, axis.Z).Unit
 			local refGround = lastGround or (pp.Position.Y - 2.5)
-			-- Elevate box strictly above road level:
-			local boxH = 10
-			local centerY = refGround + 1.2 + (boxH / 2)
-			local bCenter = Vector3.new(pp.Position.X, centerY, pp.Position.Z) + flatAxis * 20
-			local bCF = CFrame.lookAt(bCenter, bCenter + flatAxis)
-			for _, p in ipairs(workspace:GetPartBoundsInBox(bCF, Vector3.new(30, boxH, 45), bumperParams)) do
-				if isObstacle(p, refGround) then
-					ghostPart(p)
+
+			-- 1. Anti-Nose-Dive & Anti-Fall Floor Guard (Runs every heartbeat!)
+			local curCF = car:GetPivot()
+			local curPos = curCF.Position
+			local look = curCF.LookVector
+			local carSize = car:GetExtentsSize()
+			local halfLength = math.clamp(carSize.Z * 0.5, 4, 20)
+
+			-- Probe ground height directly at front nose / bumper
+			local nosePos = curPos + look * halfLength
+			local noseRay = workspace:Raycast(nosePos + Vector3.new(0, 5, 0), Vector3.new(0, -15, 0), rayParams)
+			local roadAtNose = noseRay and noseRay.Position.Y or refGround
+
+			local noseFloor = roadAtNose + 0.8
+			local centerFloor = refGround + 0.8
+			local nosePen = noseFloor - nosePos.Y
+			local centerPen = centerFloor - curPos.Y
+			local pen = math.max(nosePen, centerPen)
+
+			if pen > 0 then
+				-- Vehicle nose or body penetrated/dipped into road: lift it up immediately!
+				car:PivotTo(curCF + Vector3.new(0, pen + 0.5, 0))
+				local v = pp.AssemblyLinearVelocity
+				pp.AssemblyLinearVelocity = Vector3.new(v.X, math.max(v.Y, 15), v.Z)
+				local w = pp.AssemblyAngularVelocity
+				pp.AssemblyAngularVelocity = Vector3.new(0, w.Y, 0)
+			end
+
+			-- Active Pitch Leveler: prevent nose dive into road
+			if look.Y < -0.12 and (curPos.Y - refGround < 4.5) then
+				local flatLook = Vector3.new(look.X, 0, look.Z).Unit
+				car:PivotTo(CFrame.lookAt(curPos, curPos + flatLook))
+				local w = pp.AssemblyAngularVelocity
+				pp.AssemblyAngularVelocity = Vector3.new(0, w.Y, 0)
+			end
+
+			-- 2. Obstacle Ghosting
+			if CONFIG.ghostObstacles then
+				local boxH = 10
+				local centerY = refGround + 1.2 + (boxH / 2)
+				local bCenter = Vector3.new(pp.Position.X, centerY, pp.Position.Z) + flatAxis * 20
+				local bCF = CFrame.lookAt(bCenter, bCenter + flatAxis)
+				for _, p in ipairs(workspace:GetPartBoundsInBox(bCF, Vector3.new(30, boxH, 45), bumperParams)) do
+					if isObstacle(p, refGround) then
+						ghostPart(p)
+					end
 				end
 			end
+
+			-- 3. Vehicle Noclip
 			if CONFIG.vehicleNoclip then
 				applyVehicleNoclip()
 			end
@@ -1520,15 +1584,16 @@ local function doRun(manual)
 			hum:Move(axis, false)
 		else
 			-- Responsive Proportional Steering (Scale smoothly up to +/- 1.8 lateral ratio)
-			local k = math.clamp(err * 0.08, -1.8, 1.8)
+			-- Responsive Proportional Steering (Scale smoothly up to +/- 2.5 lateral ratio)
+			local k = math.clamp(err * 0.12, -2.5, 2.5)
 			local moveDir = (axis + side * k).Unit
 			hum:Move(moveDir, false)
 
 			-- Active Lateral Assist: physically slide the car into the desired lane
-			if math.abs(err) > 3 then
+			if math.abs(err) > 2 then
 				local curVel = pp.AssemblyLinearVelocity
 				local forwardComp = curVel:Dot(axis)
-				local latForce = math.clamp(err * 3.0, -45, 45)
+				local latForce = math.clamp(err * 4.5, -95, 95)
 				pp.AssemblyLinearVelocity = axis * forwardComp + side * latForce + Vector3.new(0, curVel.Y, 0)
 			end
 		end
@@ -1885,7 +1950,7 @@ FarmTab:CreateToggle({
 
 FarmTab:CreateSlider({
 	Name = "Lane Shift (เยิบซ้าย < 0 / เยิบขวา > 0)",
-	Range = {-50, 50},
+	Range = {-120, 120},
 	Increment = 2,
 	Suffix = " studs",
 	CurrentValue = CONFIG.laneOffset,
@@ -1919,7 +1984,7 @@ FarmTab:CreateButton({
 		local car = myCar()
 		if car and car.PrimaryPart then
 			local pp = car.PrimaryPart
-			local centerZ = getRoadCenterZ()
+			local centerZ, foundRoad = getRoadCenterZ()
 			local axis = car:GetAttribute("RunAxis") or Vector3.new(1, 0, 0)
 			axis = Vector3.new(axis.X, 0, axis.Z)
 			axis = axis.Magnitude > 0 and axis.Unit or Vector3.new(1, 0, 0)
@@ -1930,15 +1995,21 @@ FarmTab:CreateButton({
 			local distFromOrigin = rawOrigin and (pp.Position - rawOrigin):Dot(axis) or 0
 			local isAtPlot = distFromOrigin < 75 or (car:GetAttribute("ValidatedDistance") or 0) == 0
 
+			-- Sample exact road height at (curCF.Position.X, centerZ)
+			local sampleY = curCF.Position.Y + 20
+			local roadProbe = workspace:Raycast(Vector3.new(curCF.Position.X, sampleY, centerZ), Vector3.new(0, -50, 0), rayParams)
+			local roadY = roadProbe and roadProbe.Position.Y or curCF.Position.Y
+
 			-- If at plot: lift high (+18 studs) and push forward (+55 studs) over event booth directly onto road!
-			-- If already on road: lateral slide with only +0.3 studs to prevent nose dive!
-			local liftHeight = isAtPlot and 18.0 or 0.3
+			-- If already on road: gently place onto road at +2.5 studs to prevent bounce or plunge!
+			local liftHeight = isAtPlot and 18.0 or 2.5
 			local forwardNudge = isAtPlot and (axis * 55) or Vector3.new(0, 0, 0)
-			local targetPos = Vector3.new(curCF.Position.X, curCF.Position.Y + liftHeight, centerZ) + forwardNudge
+			local targetPos = Vector3.new(curCF.Position.X, roadY + liftHeight, centerZ) + forwardNudge
 			local flatAxis = Vector3.new(axis.X, 0, axis.Z).Unit
 
 			pcall(function()
 				car:PivotTo(CFrame.lookAt(targetPos, targetPos + flatAxis))
+				pp.AssemblyAngularVelocity = Vector3.zero
 				pp.AssemblyLinearVelocity = flatAxis * 55 + Vector3.new(0, isAtPlot and 5 or 0, 0)
 			end)
 			Rayfield:Notify({
