@@ -801,30 +801,34 @@ local function isExplicitObstacle(part)
 	local m = part:FindFirstAncestorOfClass("Model")
 	local mName = m and m.Name:lower() or ""
 	local pParentName = part.Parent and part.Parent.Name:lower() or ""
+	local check = pName .. " " .. mName .. " " .. pParentName
 
-	-- Protection: If named road, ramp, floor, exit, plot, bridge, etc. -> NEVER an obstacle!
-	if pName:find("road") or pName:find("ramp") or pName:find("floor")
-		or pName:find("track") or pName:find("bridge") or pName:find("exit")
-		or pName:find("driveway") or pName:find("plot") or pName:find("ground")
-		or pName:find("start") or pName:find("street") or pName:find("path") then
-		return false
-	end
+	-- 1. Explicit obstacle hazard keywords (Barricades, Concrete Blocks, Cranes, Traffic, Rocks, Walls)
+	local isHazard = check:find("barricade") or check:find("barrier") or check:find("hazard")
+		or check:find("obstacle") or check:find("construction") or check:find("traffic")
+		or check:find("jersey") or check:find("cone") or check:find("detour")
+		or check:find("sawhorse") or check:find("divider") or check:find("blocker")
+		or check:find("curb") or check:find("sign") or check:find("board")
+		or (check:find("block") and not check:find("base") and not check:find("plot") and not check:find("grid"))
+		or check:find("rock") or check:find("stone") or check:find("boulder")
+		or check:find("wall") or check:find("fence") or check:find("crane")
+		or check:find("tower") or check:find("scaffold") or check:find("pole")
+		or check:find("pillar") or check:find("column") or check:find("post")
+		or check:find("lamp") or check:find("light") or check:find("hydrant")
+		or check:find("spike") or check:find("debris") or check:find("rubble")
+		or check:find("prop") or check:find("barrel") or check:find("crate")
+		or check:find("tree") or check:find("log") or check:find("wreck")
+		or check:find("water") or check:find("pool") or check:find("pond")
+		or check:find("lake") or check:find("hump") or check:find("bump")
+		or check:find("ruin") or check:find("trash") or check:find("bin")
+		or check:find("concrete") or check:find("cement")
 
-	-- Blue pond water detection (Pond in the middle of road at ~952)
-	if part.Color.B > 0.6 and part.Color.B > (part.Color.R + 0.15) and part.Color.B > (part.Color.G + 0.15) then
+	if isHazard then
 		return true
 	end
 
-	-- Explicit obstacle hazards ONLY (No generic 'block' or 'concrete' / 'cobblestone' keywords)
-	local check = pName .. " " .. mName .. " " .. pParentName
-	if check:find("rock") or check:find("stone") or check:find("boulder")
-		or check:find("wall") or check:find("barrier") or check:find("barricade")
-		or check:find("fence") or check:find("pole") or check:find("pillar")
-		or check:find("column") or check:find("spike") or check:find("debris")
-		or check:find("rubble") or check:find("barrel") or check:find("crate")
-		or check:find("tree") or check:find("log") or check:find("wreck")
-		or check:find("water") or check:find("pool") or check:find("pond")
-		or check:find("lake") then
+	-- 2. Blue pond water detection (Pond in the middle of road at ~952)
+	if part.Color.B > 0.6 and part.Color.B > (part.Color.R + 0.15) and part.Color.B > (part.Color.G + 0.15) then
 		return true
 	end
 
@@ -835,20 +839,24 @@ local activeGroundParts = {}
 local function isRoadOrFloor(part, groundY)
 	if not part or not part:IsA("BasePart") then return false end
 	if activeGroundParts[part] then return true end
+	if isExplicitObstacle(part) then return false end -- Hazards are NEVER roads!
 
 	local pName = part.Name:lower()
 	local s = part.Size
 
-	-- 1. Explicit Road, Floor, Exit, Ramp, Track, Plot keywords (Absolute Immunity)
-	if pName:find("road") or pName:find("floor") or pName:find("track") 
+	-- 1. Pure road / floor / ramp / plot / exit keywords
+	local isPureRoad = pName:find("road") or pName:find("floor") or pName:find("track") 
 		or pName:find("runway") or pName:find("ground") or pName:find("ramp") 
 		or pName:find("street") or pName:find("start") or pName:find("exit")
 		or pName:find("entrance") or pName:find("driveway") or pName:find("plot")
 		or pName:find("bridge") or pName:find("path") or pName:find("checkered")
-		or pName:find("finish") or pName:find("line") or pName:find("plank")
-		or pName:find("baseplate") or pName:find("terrain") or pName:find("grass")
-		or pName:find("lane") or pName:find("highway") or pName:find("surface") then
-		return true
+		or pName:find("finish") or pName:find("baseplate") or pName:find("terrain")
+		or pName:find("grass") or pName:find("highway") or pName:find("surface")
+
+	if isPureRoad then
+		if s.Y <= 8 and (s.X >= 10 or s.Z >= 10) then
+			return true
+		end
 	end
 
 	-- 2. Ancestor indicates road, track, plot, or exit
@@ -857,22 +865,22 @@ local function isRoadOrFloor(part, groundY)
 	if parentName:find("road") or parentName:find("track") or parentName:find("floor")
 		or parentName:find("ramp") or parentName:find("bridge") or parentName:find("plot")
 		or parentName:find("driveway") or parentName:find("exit") or parentName:find("ground") then
-		if s.Y <= 8 and (s.X >= 8 or s.Z >= 8 or math.max(s.X, s.Z) >= 12) then
+		if s.Y <= 8 and s.X >= 15 and s.Z >= 15 then
 			return true
 		end
 	end
 
-	-- 3. Any Flat Driving Surface / Road Slab (Thickness <= 8, Horizontal extent >= 15)
-	local isHorizontal = math.abs(part.CFrame.UpVector.Y) > 0.35 -- flat or sloped ramp up to 70 deg
-	if isHorizontal and s.Y <= 8 then
-		if (s.X >= 10 and s.Z >= 10) or math.max(s.X, s.Z) >= 16 then
+	-- 3. Any True Flat Road Slab: Must be substantial in BOTH horizontal dimensions (NOT a thin vertical barrier!)
+	local isHorizontal = math.abs(part.CFrame.UpVector.Y) > 0.35
+	if isHorizontal and s.Y <= 6 then
+		if s.X >= 18 and s.Z >= 18 then
 			return true
 		end
 	end
 
-	-- 4. Part whose top is at or below ground level
+	-- 4. Part whose top is at or below ground level (actual driving surface beneath wheels)
 	local _, hy = extents(part)
-	if groundY and (part.Position.Y + hy <= groundY + 1.2) then
+	if groundY and (part.Position.Y + hy <= groundY + 0.8) then
 		return true
 	end
 
@@ -902,15 +910,28 @@ local function isObstacle(p, groundY)
 		end
 	end
 
-	-- 1. ABSOLUTE ROAD / FLOOR / RAMP IMMUNITY:
-	-- If it is a road, floor, ramp, plot, or exit: NEVER DELETE / GHOST!
+	-- 1. Confirmed ground raycast surface beneath wheels: KEEP SOLID!
+	if activeGroundParts[p] then return false end
+
+	-- 2. Explicit obstacle hazard check (Rocks, Barricades, Concrete Blocks, Cranes, Construction Props, Pond)
+	-- Must be evaluated before generic road checks so items like "RoadBarrier" or "RoadBlock" are ghosted!
+	if isExplicitObstacle(p) then
+		return true
+	end
+
+	-- 3. Confirmed road, ramp, floor, plot, or exit: KEEP SOLID!
 	if isRoadOrFloor(p, groundY) then
 		return false
 	end
 
-	-- 2. Explicit obstacle hazard check (Rocks, Walls, Fences, Pond water)
-	if isExplicitObstacle(p) then
-		return true
+	-- 4. Universal Physical Obstacle Detection:
+	-- Any part in the driving path standing elevated > 1.2 studs above road surface that is not a wide road slab
+	local _, hy = extents(p)
+	if groundY and (p.Position.Y + hy > groundY + 1.2) then
+		local s = p.Size
+		if not (s.X >= 25 and s.Z >= 25 and s.Y <= 6) then
+			return true
+		end
 	end
 
 	return false
@@ -1368,12 +1389,12 @@ local function doRun(manual)
 				if stallTicks >= 8 then -- Stalled for ~0.15s
 					pcall(function()
 						-- 1. Lift car up and nudge forward past lip/wall
-						pp.CFrame = pp.CFrame + Vector3.new(0, 5.0, 0) + moveDir * 5
+						pp.CFrame = pp.CFrame + Vector3.new(0, 7.0, 0) + moveDir * 8
 						-- 2. Powerful upward + forward impulse
-						pp.AssemblyLinearVelocity = Vector3.new(0, 36, 0) + moveDir * 75
+						pp.AssemblyLinearVelocity = Vector3.new(0, 42, 0) + moveDir * 85
 						-- 3. Clear any obstacle near the bumper immediately
-						local bumpCenter = pp.Position + axis * 15
-						for _, p in ipairs(workspace:GetPartBoundsInRadius(bumpCenter, 20)) do
+						local bumpCenter = pp.Position + axis * 20
+						for _, p in ipairs(workspace:GetPartBoundsInRadius(bumpCenter, 30)) do
 							if isObstacle(p, lastGround) then
 								ghostPart(p)
 							end
