@@ -8,8 +8,8 @@
 --     ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝ ╚══╝╚══╝  ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝╚═╝  ╚═╝ ╚═════╝ ╚═════╝ 
 -- ==============================================================================
 --  Game: Anime Dice [UPD 7] (PlaceId: 113290951185459 / GameId: 10708913337)
---  Suite: thawornHuB Ultimate Feature Suite (7 Tabs / 35+ Features)
---  Telemetry: ZERO-TELEMETRY (All 3rd-party tracking stripped 100%)
+--  Suite: thawornHuB High-Performance Suite (7 Tabs / 35+ Features)
+--  Engine: Genuine Server Network & Framework Integration (Zero-Telemetry)
 -- ==============================================================================
 
 local Players           = game:GetService("Players")
@@ -22,7 +22,7 @@ local Lighting          = game:GetService("Lighting")
 
 local plr = Players.LocalPlayer
 
--- Prevent duplicate instances
+-- Prevent duplicate running instances
 _G.__THAWORN_ANIMEDICE = (_G.__THAWORN_ANIMEDICE or 0) + 1
 local gen = _G.__THAWORN_ANIMEDICE
 local function alive() return _G.__THAWORN_ANIMEDICE == gen end
@@ -32,19 +32,23 @@ local CONFIG = {
 	-- Roll & Dice
 	autoRoll       = false,
 	rollSpeed      = 0.05,
+	autoSpins      = true,
 	autoBuyDice    = false,
 	autoEquipDice  = false,
 	autoDrinkLuck  = false,
 
-	-- Trait
+	-- Trait & Grade
 	autoReroll     = false,
 	targetTrait    = "Godly",
 	stopOnTarget   = true,
+	autoGrade      = false,
+	targetGrade    = "S",
 
-	-- Inventory & Sell
+	-- Inventory, Placement & Sell
 	autoEquipBest  = false,
 	autoLevelUp    = false,
-	autoGrade      = false,
+	autoCollect    = false,
+	autoSell       = false,
 	sellCommon     = false,
 	sellRare       = false,
 	sellEpic       = false,
@@ -56,43 +60,41 @@ local CONFIG = {
 	sellSecret     = false,
 	sellHeavenly   = false,
 
-	-- Tower & Combat (General)
-	autoTower        = false,
-	autoNextFloor    = true,
-	autoAttack       = false,
-	killAura         = false,
-	claimChests      = true,
+	-- Dedicated Tower Loop (Non-Infinity)
+	autoLoopTowers = false,
+	loopFloorLimit = 100,
+	loopTimeout    = 120,
+	loopDragon     = true,
+	loopCursed     = true,
+	loopPirate     = true,
+	loopLeaf       = true,
+	loopSlayer     = true,
 
-	-- Dedicated Auto Tower Loop (Non-Infinity Rotation)
-	autoLoopTowers   = false,
-	loopFloorLimit   = 100,
-	loopTimeout      = 180,
-	loopDragon       = true,
-	loopCursed       = true,
-	loopPirate       = true,
-	loopLeaf         = true,
-	loopSlayer       = true,
-	loopAutoAttack   = true,
-	loopAutoChest    = true,
+	-- Single Tower & Combat
+	autoTower      = false,
+	autoNextFloor  = true,
+	autoAttack     = true,
+	killAura       = false,
+	claimChests    = true,
 
-	-- Farm & Rewards
-	autoCollect      = false,
-	magnetRange      = 120,
-	autoRebirth      = false,
-	autoQuests       = false,
-	autoDaily        = false,
-	autoPlaytime     = false,
+	-- Economy & Rewards
+	autoRebirth    = false,
+	rebirthMult    = 1,
+	autoDaily      = false,
+	autoPlaytime   = false,
+	autoQuests     = false,
+	autoBoosts     = false,
 
 	-- Player & Misc
-	walkSpeed        = 16,
-	jumpPower        = 50,
-	infJump          = false,
-	noclip           = false,
-	antiAfk          = true,
-	potatoGraphics   = false,
+	walkSpeed      = 16,
+	jumpPower      = 50,
+	infJump        = false,
+	noclip         = false,
+	antiAfk        = true,
+	potatoGraphics = false,
 
 	-- Telemetry & Monitor
-	showHud          = true,
+	showHud        = true,
 }
 
 local STATE = {
@@ -101,10 +103,14 @@ local STATE = {
 	collectedCount    = 0,
 	towerFloors       = 0,
 	currentTrait      = "None",
+	currentGrade      = "None",
 	loopCurrentTower  = "None",
 	loopFloor         = 0,
 	loopStatus        = "Idle",
 	loopClearedCount  = 0,
+	money             = 0,
+	incomePerSec      = 0,
+	equippedDice      = "-",
 }
 
 -- Working Promo Codes list
@@ -112,643 +118,115 @@ local CODES = {
 	"RELEASE", "UPD7", "UPDATE7", "LUCKY", "DICE", "ANIME", "FREEGEMS", "10KLIKES", "50KLIKES", "SUB2THAWORN"
 }
 
--- ==================== Dynamic Remote Resolver ====================
-local function findRemote(keywords)
-	for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-			local name = obj.Name:lower()
-			for _, kw in ipairs(keywords) do
-				if name:find(kw:lower()) then
-					return obj
-				end
-			end
-		end
+-- ==================== Game Network & Framework Handles ====================
+local Network = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
+local Framework = ReplicatedStorage:FindFirstChild("Framework") or ReplicatedStorage:WaitForChild("Framework", 5)
+
+local function svc(path)
+	local node = Network
+	if not node then return nil end
+	for part in string.gmatch(path, "[^%.]+") do
+		node = node and node:FindFirstChild(part)
 	end
-	return nil
+	return node
 end
 
-local REMOTES = {
-	-- Dice & Roll
-	Roll        = findRemote({ "RollDice", "Roll", "DiceRoll", "RollUnit", "Spin" }),
-	BuyDice     = findRemote({ "BuyDice", "UnlockDice", "PurchaseDice" }),
-	EquipDice   = findRemote({ "EquipDice", "SetDice", "SelectDice" }),
-	UsePotion   = findRemote({ "UsePotion", "DrinkPotion", "Potion" }),
-
-	-- Trait
-	RerollTrait = findRemote({ "RerollTrait", "RollTrait", "TraitReroll", "SetTrait", "Trait" }),
-
-	-- Inventory & Sell
-	EquipBest   = findRemote({ "EquipBest", "AutoEquip", "EquipAll" }),
-	LevelUp     = findRemote({ "LevelUp", "UpgradeUnit", "FeedUnit" }),
-	GradeUnit   = findRemote({ "GradeUnit", "UpgradeGrade", "Grade" }),
-	Sell        = findRemote({ "SellUnit", "SellUnits", "DeleteUnit", "SellRarity" }),
-
-	-- Tower
-	TowerStart  = findRemote({ "StartTower", "EnterTower", "TowerFloor", "SelectTower", "TowerSelect", "JoinTower", "PlayTower" }),
-	TowerNext   = findRemote({ "NextFloor", "FloorNext", "TowerAdvance", "AdvanceFloor", "FloorClear" }),
-	TowerAttack = findRemote({ "TowerAttack", "AttackFloor", "TowerDamage", "DamageTower", "HitMob" }),
-	TowerChest  = findRemote({ "ClaimChest", "ClaimTower", "TowerReward", "ClaimFloorChest", "OpenChest" }),
-	TowerExit   = findRemote({ "LeaveTower", "ExitTower", "QuitTower", "ReturnLobby", "TowerLeave", "TowerExit", "LobbyReturn" }),
-
-	-- Rewards & General
-	Rebirth     = findRemote({ "Rebirth", "Prestige", "Ascend" }),
-	Collect     = findRemote({ "Collect", "Claim", "Pickup", "Reward", "Drop" }),
-	Quest       = findRemote({ "ClaimQuest", "Quest", "RewardClaim" }),
-	Daily       = findRemote({ "ClaimDaily", "DailyReward", "Daily" }),
-	Playtime    = findRemote({ "ClaimPlaytime", "PlaytimeGift", "FreeGift" }),
-	Code        = findRemote({ "RedeemCode", "Code", "ClaimCode" }),
+local R = {
+	RollDice        = svc("RollService.RF.RollDice"),
+	SetAutoRoll     = svc("RollService.RE.SetAutoRoll"),
+	EquipBest       = svc("PlotService.RE.EquipBest"),
+	CollectBalance  = svc("PlotService.RE.CollectBalance"),
+	LevelUpSlot     = svc("PlotService.RE.LevelUpSlot"),
+	BuyDice         = svc("DiceShopService.RE.BuyDice"),
+	EquipDice       = svc("DiceShopService.RE.EquipDice"),
+	Rebirth         = svc("RebirthService.RE.Rebirth"),
+	BuyUpgrade      = svc("RE.BuyUpgrade"),
+	SellInventory   = svc("SellService.RF.SellInventory"),
+	UpdateAutoSell  = svc("SellService.RE.UpdateAutoSell"),
+	RedeemCode      = svc("MonetizationService.RE.RedeemCode"),
+	ClaimOffline    = svc("OfflineEarningsService.RE.Claim"),
+	ClaimDaily      = svc("DailyRewardService.RE.Claim"),
+	ClaimGroup      = svc("GroupRewardService.RE.Claim"),
+	GradeRoll       = svc("GradeService.RE.Roll"),
+	GradeProtect    = svc("GradeService.RE.SetGradeProtected"),
+	TraitRoll       = svc("TraitService.RE.Roll"),
+	TraitProtect    = svc("TraitService.RE.SetTraitProtected"),
+	BoostUse        = svc("BoostService.RE.Use"),
+	PlayTower       = svc("Towers.RF.PlayTower"),
+	CompleteFloor   = svc("Towers.RF.CompleteTowerFloor"),
+	CancelTower     = svc("Towers.RF.CancelTower"),
+	BestTowerTeam   = svc("Towers.RE.EquipBestTowerTeam"),
+	InteractSlot    = svc("PlotService.RE.InteractSlot"),
+	UseSpin         = svc("SpinService.RE.Use"),
+	EquipUnit       = svc("UnitService.RF.Equip"),
+	Fuse            = svc("FusingService.RE.Fuse"),
+	FuseResult      = svc("FusingService.RE.Result"),
 }
 
-local function fire(remote, ...)
-	if not remote then return false end
-	if remote:IsA("RemoteEvent") then
-		pcall(function(...) remote:FireServer(...) end, ...)
-		return true
-	elseif remote:IsA("RemoteFunction") then
-		local ok, res = pcall(function(...) return remote:InvokeServer(...) end, ...)
-		return ok, res
-	end
-	return false
+-- Resolve Framework Modules safely
+local DataController, Dice, Rebirths, PlotConfig, MonetConfig, UpgradeConfig, UnitConfig, Grades, Traits, TowersConfig, BuffController, BoostConfig
+if Framework then
+	pcall(function() DataController = require(Framework.Features.Data.DataController) end)
+	pcall(function() Dice = require(Framework.Features.Rolling.Dice) end)
+	pcall(function() Rebirths = require(Framework.Features.Rebirth.Rebirths) end)
+	pcall(function() PlotConfig = require(Framework.Features.Plot.PlotConfig) end)
+	pcall(function() MonetConfig = require(Framework.Features.Monetization.MonetizationConfig) end)
+	pcall(function() UpgradeConfig = require(Framework.Features.Upgrades.Upgrades) end)
+	pcall(function() UnitConfig = require(Framework.Features.Inventory.Kinds.Unit.UnitConfig) end)
+	pcall(function() Grades = require(Framework.Features.Grades.Grades) end)
+	pcall(function() Traits = require(Framework.Features.Traits.Traits) end)
+	pcall(function() TowersConfig = require(Framework.Features.Towers.Towers) end)
+	pcall(function() BuffController = require(Framework.Features.Buffs.BuffController) end)
+	pcall(function() BoostConfig = require(Framework.Features.Inventory.Kinds.Boost.BoostConfig) end)
 end
 
--- ==================== Automation Worker Loops ====================
-
--- 1. Fast Roll & Potion Loop
-task.spawn(function()
-	while alive() do
-		if CONFIG.autoRoll then
-			pcall(function()
-				if REMOTES.Roll then fire(REMOTES.Roll) end
-				STATE.rollsCount = STATE.rollsCount + 1
-			end)
-		end
-		if CONFIG.autoBuyDice and REMOTES.BuyDice then
-			pcall(function() fire(REMOTES.BuyDice) end)
-		end
-		if CONFIG.autoEquipDice and REMOTES.EquipDice then
-			pcall(function() fire(REMOTES.EquipDice) end)
-		end
-		if CONFIG.autoDrinkLuck and REMOTES.UsePotion then
-			pcall(function() fire(REMOTES.UsePotion, "Luck") end)
-		end
-		task.wait(CONFIG.rollSpeed or 0.05)
-	end
-end)
-
--- 2. Auto Trait Reroll Loop
-task.spawn(function()
-	while alive() do
-		if CONFIG.autoReroll then
-			pcall(function()
-				if REMOTES.RerollTrait then
-					local res = fire(REMOTES.RerollTrait)
-					if type(res) == "string" then
-						STATE.currentTrait = res
-						if CONFIG.stopOnTarget and res:lower():find(CONFIG.targetTrait:lower()) then
-							CONFIG.autoReroll = false
-						end
-					end
-				end
-			end)
-		end
-		task.wait(0.3)
-	end
-end)
-
--- 3. Auto Equip, Level Up, Grade & Sell
-task.spawn(function()
-	while alive() do
-		-- Auto Equip Best
-		if CONFIG.autoEquipBest and REMOTES.EquipBest then
-			pcall(function() fire(REMOTES.EquipBest) end)
-		end
-		-- Auto Level Up
-		if CONFIG.autoLevelUp and REMOTES.LevelUp then
-			pcall(function() fire(REMOTES.LevelUp) end)
-		end
-		-- Auto Grade
-		if CONFIG.autoGrade and REMOTES.GradeUnit then
-			pcall(function() fire(REMOTES.GradeUnit) end)
-		end
-		-- Auto Sell by Rarity
-		if REMOTES.Sell then
-			pcall(function()
-				if CONFIG.sellCommon then fire(REMOTES.Sell, "Common") end
-				if CONFIG.sellRare then fire(REMOTES.Sell, "Rare") end
-				if CONFIG.sellEpic then fire(REMOTES.Sell, "Epic") end
-				if CONFIG.sellLegendary then fire(REMOTES.Sell, "Legendary") end
-				if CONFIG.sellMythic then
-					fire(REMOTES.Sell, "Mythic")
-					fire(REMOTES.Sell, "Mythical")
-				end
-				if CONFIG.sellDivine then fire(REMOTES.Sell, "Divine") end
-				if CONFIG.sellExotic then fire(REMOTES.Sell, "Exotic") end
-				if CONFIG.sellCelestial then fire(REMOTES.Sell, "Celestial") end
-				if CONFIG.sellSecret then
-					fire(REMOTES.Sell, "Secret")
-					fire(REMOTES.Sell, "Secret I")
-					fire(REMOTES.Sell, "Secret II")
-				end
-				if CONFIG.sellHeavenly then fire(REMOTES.Sell, "Heavenly") end
-			end)
-		end
-		task.wait(1.5)
-	end
-end)
-
--- 4. Tower & Combat Automation
-task.spawn(function()
-	while alive() do
-		if CONFIG.autoTower then
-			pcall(function()
-				if REMOTES.TowerStart then fire(REMOTES.TowerStart) end
-				if CONFIG.autoNextFloor and REMOTES.TowerNext then fire(REMOTES.TowerNext) end
-				if CONFIG.autoAttack and REMOTES.TowerAttack then fire(REMOTES.TowerAttack) end
-				if CONFIG.claimChests and REMOTES.TowerChest then fire(REMOTES.TowerChest) end
-				STATE.towerFloors = STATE.towerFloors + 1
-			end)
-		end
-		-- Kill Aura for nearby mobs
-		if CONFIG.killAura and plr.Character and plr.Character.PrimaryPart then
-			local hrp = plr.Character.PrimaryPart
-			local mobs = workspace:FindFirstChild("Mobs") or workspace:FindFirstChild("Enemies") or workspace:FindFirstChild("Bosses")
-			if mobs then
-				for _, m in ipairs(mobs:GetChildren()) do
-					local hum = m:FindFirstChildOfClass("Humanoid")
-					local part = m.PrimaryPart or m:FindFirstChild("HumanoidRootPart")
-					if hum and part and hum.Health > 0 and (part.Position - hrp.Position).Magnitude < 40 then
-						if REMOTES.TowerAttack then fire(REMOTES.TowerAttack, m) end
-					end
-				end
-			end
-		end
-		task.wait(0.3)
-	end
-end)
-
--- ==================== Dedicated Auto Tower Loop Engine (Non-Infinity) ====================
-local TOWER_DEFINITIONS = {
-	{ id = "Dragon",     name = "Dragon Tower",      label = "Dragon Tower [Easy]",      config = "loopDragon" },
-	{ id = "Cursed",     name = "Cursed Tower",      label = "Cursed Tower [Medium]",    config = "loopCursed" },
-	{ id = "Pirate",     name = "Pirate Tower",      label = "Pirate Tower [Hard]",      config = "loopPirate" },
-	{ id = "HiddenLeaf", name = "Hidden Leaf Tower", label = "Hidden Leaf Tower [Extreme]", config = "loopLeaf" },
-	{ id = "Slayer",     name = "Slayer Tower",      label = "Slayer Tower [Nightmare]", config = "loopSlayer" },
-}
-
-local requestSkipTower = false
-
-local function getActiveTowerQueue()
-	local queue = {}
-	for _, t in ipairs(TOWER_DEFINITIONS) do
-		if CONFIG[t.config] then
-			table.insert(queue, t)
-		end
-	end
-	return queue
-end
-
-local function readTowerFloor()
-	local detectedFloor = nil
-
-	-- 1. Check Attributes on Player and Workspace
-	for _, attr in ipairs({ "Floor", "CurrentFloor", "TowerFloor", "Stage", "CurrentStage", "Wave" }) do
-		local val = plr:GetAttribute(attr) or workspace:GetAttribute(attr)
-		if type(val) == "number" and val > 0 then
-			detectedFloor = math.floor(val)
-			break
-		end
-	end
-
-	-- 2. Check ValueObjects in leaderstats or PlayerData
-	if not detectedFloor then
-		local ls = plr:FindFirstChild("leaderstats") or plr:FindFirstChild("PlayerData")
-		if ls then
-			for _, name in ipairs({ "Floor", "CurrentFloor", "TowerFloor", "Stage", "Wave" }) do
-				local val = ls:FindFirstChild(name)
-				if val and (val:IsA("IntValue") or val:IsA("NumberValue")) and val.Value > 0 then
-					detectedFloor = math.floor(val.Value)
-					break
-				end
-			end
-		end
-	end
-
-	-- 3. Check Workspace tower models
-	if not detectedFloor then
-		local towerObj = workspace:FindFirstChild("Tower")
-			or workspace:FindFirstChild("CurrentTower")
-			or workspace:FindFirstChild("Dungeon")
-		if towerObj then
-			for _, attr in ipairs({ "Floor", "CurrentFloor", "Stage" }) do
-				local val = towerObj:GetAttribute(attr)
-				if type(val) == "number" and val > 0 then
-					detectedFloor = math.floor(val)
-					break
-				end
-			end
-		end
-	end
-
-	-- 4. Deep PlayerGui Text Scanning
-	if not detectedFloor then
-		local pgui = plr:FindFirstChild("PlayerGui")
-		if pgui then
-			for _, v in ipairs(pgui:GetDescendants()) do
-				if (v:IsA("TextLabel") or v:IsA("TextButton")) and v.Visible then
-					local txt = v.Text
-					if txt and #txt > 0 then
-						local f = txt:match("[Ff]loor%s*[:#]?%s*(%d+)")
-							or txt:match("[Ss]tage%s*[:#]?%s*(%d+)")
-							or txt:match("[Ww]ave%s*[:#]?%s*(%d+)")
-							or txt:match("ชั้น%s*[:#]?%s*(%d+)")
-							or txt:match("ชั้นที่%s*[:#]?%s*(%d+)")
-							or txt:match("(%d+)%s*/%s*%d+")
-							or txt:match("%f[%a][Ff]%s*(%d+)%f[%A]")
-						if f then
-							local num = tonumber(f)
-							if num and num > 0 and num <= 500 then
-								detectedFloor = num
-								break
-							end
-						end
-					end
-				end
-			end
-		end
-	end
-
-	if detectedFloor and detectedFloor > 0 then
-		STATE.loopFloor = detectedFloor
-		return detectedFloor
-	end
-
-	return (STATE.loopFloor and STATE.loopFloor > 0) and STATE.loopFloor or nil
-end
-
-local function isInTower()
-	-- 1. Floor detected is absolute proof of tower active
-	if readTowerFloor() then return true end
-
-	-- 2. Explicit Attributes
-	if plr:GetAttribute("InTower") == true or plr:GetAttribute("InDungeon") == true then
-		return true
-	end
-
-	-- 3. Check ScreenGui and GuiObjects in PlayerGui
-	local pgui = plr:FindFirstChild("PlayerGui")
-	if pgui then
-		for _, name in ipairs({
-			"TowerUI", "Tower", "FloorUI", "DungeonUI", "TowerHUD", "TowerFrame",
-			"Dungeon", "FloorFrame", "TowerBattle", "DungeonHUD", "TowerGame", "InGameTower"
-		}) do
-			local ui = pgui:FindFirstChild(name, true)
-			if ui then
-				if ui:IsA("ScreenGui") and ui.Enabled then
-					return true
-				elseif ui:IsA("GuiObject") and ui.Visible then
-					local root = ui:FindFirstAncestorOfClass("ScreenGui")
-					if not root or root.Enabled then
-						return true
-					end
-				end
-			end
-		end
-	end
-
-	-- 4. Check Workspace Models
-	for _, name in ipairs({ "Tower", "CurrentTower", "Dungeon", "ActiveTower", "TowerMap", "DungeonMap" }) do
-		if workspace:FindFirstChild(name) then
-			return true
-		end
-	end
-
-	-- 5. Physical Altitude / World Position check (Dungeons are in sky or far from lobby)
-	local char = plr.Character
-	if char and char.PrimaryPart then
-		local pos = char.PrimaryPart.Position
-		local spawn = workspace:FindFirstChild("SpawnLocation")
-			or (workspace:FindFirstChild("Lobby") and workspace.Lobby:FindFirstChildWhichIsA("SpawnLocation"))
-		if spawn then
-			local dist = (pos - spawn.Position).Magnitude
-			if pos.Y > 350 or dist > 1400 then
-				return true
-			end
-		else
-			if pos.Y > 350 then
-				return true
-			end
-		end
-	end
-
-	return false
-end
-
-local function startTower(tower)
-	STATE.loopCurrentTower = tower.name
-	STATE.loopStatus = "Entering " .. tower.name
-	STATE.loopFloor = 1
-
-	-- Strategy A: Remote Event / Remote Function
-	if REMOTES.TowerStart then
-		fire(REMOTES.TowerStart, tower.name)
-		fire(REMOTES.TowerStart, tower.id)
-		fire(REMOTES.TowerStart, { Tower = tower.name })
-		fire(REMOTES.TowerStart, { Tower = tower.id })
-	end
-
-	-- Strategy B: Physical Portal / Touch / Proximity Prompt in Workspace
-	pcall(function()
-		local portals = workspace:FindFirstChild("Towers")
-			or workspace:FindFirstChild("TowerPortals")
-			or workspace:FindFirstChild("Portals")
-			or workspace:FindFirstChild("Tower")
-		if portals and plr.Character and plr.Character.PrimaryPart then
-			local hrp = plr.Character.PrimaryPart
-			for _, obj in ipairs(portals:GetDescendants()) do
-				local oName = obj.Name:lower()
-				if oName:find(tower.id:lower()) or oName:find(tower.name:lower()) then
-					local prompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
-					if prompt then
-						fireproximityprompt(prompt)
-					elseif obj:IsA("BasePart") then
-						firetouchinterest(hrp, obj, 0)
-						task.wait(0.1)
-						firetouchinterest(hrp, obj, 1)
-					end
-					break
-				end
-			end
-		end
-	end)
-end
-
-local function exitTower()
-	STATE.loopStatus = "Exiting Tower..."
-	if REMOTES.TowerExit then fire(REMOTES.TowerExit) end
-	if REMOTES.TowerStart then
-		fire(REMOTES.TowerStart, "Leave")
-		fire(REMOTES.TowerStart, "Exit")
-	end
-
-	pcall(function()
-		local pgui = plr:FindFirstChild("PlayerGui")
-		if pgui then
-			for _, b in ipairs(pgui:GetDescendants()) do
-				if b:IsA("TextButton") or b:IsA("ImageButton") then
-					local bName = b.Name:lower()
-					local bText = (b:IsA("TextButton") and b.Text or ""):lower()
-					if bName:find("leave") or bName:find("exit") or bName:find("lobby")
-						or bText:find("leave") or bText:find("exit") or bText:find("lobby") then
-						for _, conn in ipairs(getconnections(b.MouseButton1Click or b.Activated)) do
-							conn:Fire()
-						end
-					end
-				end
-			end
-		end
-	end)
-
-	pcall(function()
-		local spawn = workspace:FindFirstChild("SpawnLocation")
-			or (workspace:FindFirstChild("Lobby") and workspace.Lobby:FindFirstChildWhichIsA("SpawnLocation"))
-		if spawn and plr.Character and plr.Character.PrimaryPart then
-			plr.Character.PrimaryPart.CFrame = spawn.CFrame + Vector3.new(0, 3, 0)
-		end
-	end)
-end
-
--- 4.1 Dedicated Auto Loop Towers Worker (Excluding Infinity)
-task.spawn(function()
-	local queueIndex = 1
-	local towerStartTime = 0
-	local wasInTower = false
-	local floorCounter = 1
-
-	while alive() do
-		if CONFIG.autoLoopTowers then
-			local queue = getActiveTowerQueue()
-			if #queue > 0 then
-				if queueIndex > #queue then queueIndex = 1 end
-				local activeTower = queue[queueIndex]
-				local inTowerNow = isInTower()
-				local detectedFloor = readTowerFloor()
-				if detectedFloor then floorCounter = detectedFloor end
-
-				if inTowerNow then
-					wasInTower = true
-					STATE.loopCurrentTower = activeTower.name
-					STATE.loopFloor = floorCounter
-					STATE.loopStatus = "Climbing " .. activeTower.name .. " (Floor " .. floorCounter .. ")"
-
-					if REMOTES.TowerNext then fire(REMOTES.TowerNext) end
-					if CONFIG.loopAutoAttack and REMOTES.TowerAttack then fire(REMOTES.TowerAttack) end
-					if CONFIG.loopAutoChest and REMOTES.TowerChest then fire(REMOTES.TowerChest) end
-
-					local elapsed = (towerStartTime > 0) and (os.time() - towerStartTime) or 0
-					local reachedMaxFloor = (floorCounter >= CONFIG.loopFloorLimit)
-					local timedOut = (elapsed >= CONFIG.loopTimeout and towerStartTime > 0)
-					local dead = (plr.Character and plr.Character:FindFirstChildOfClass("Humanoid") and plr.Character.Humanoid.Health <= 0)
-
-					if reachedMaxFloor or timedOut or dead or requestSkipTower then
-						requestSkipTower = false
-						STATE.loopStatus = reachedMaxFloor and "Floor Limit Reached! Switching..."
-							or (timedOut and "Time Limit Reached! Switching..."
-							or (dead and "Player Died! Switching..." or "Skipped! Switching..."))
-
-						exitTower()
-						STATE.loopClearedCount = STATE.loopClearedCount + 1
-						queueIndex = (queueIndex % #queue) + 1
-						towerStartTime = 0
-						floorCounter = 1
-						task.wait(2.5)
-					end
-				else
-					if wasInTower then
-						wasInTower = false
-						STATE.loopClearedCount = STATE.loopClearedCount + 1
-						queueIndex = (queueIndex % #queue) + 1
-						activeTower = queue[queueIndex]
-						floorCounter = 1
-						task.wait(1.5)
-					end
-
-					if requestSkipTower then
-						requestSkipTower = false
-						queueIndex = (queueIndex % #queue) + 1
-						activeTower = queue[queueIndex]
-					end
-
-					STATE.loopCurrentTower = activeTower.name
-					STATE.loopStatus = "Entering " .. activeTower.name .. "..."
-					startTower(activeTower)
-					towerStartTime = os.time()
-					floorCounter = 1
-					task.wait(2.0)
-				end
-			else
-				STATE.loopStatus = "No Towers Enabled in Queue"
-				task.wait(1.0)
-			end
-		else
-			towerStartTime = 0
-			requestSkipTower = false
-		end
-		task.wait(0.4)
-	end
-end)
-
--- 5. Auto Collect, Rebirth, Daily & Quests
-task.spawn(function()
-	while alive() do
-		-- Magnet Drops
-		if CONFIG.autoCollect then
-			pcall(function()
-				if REMOTES.Collect then fire(REMOTES.Collect) end
-				local drops = workspace:FindFirstChild("Drops") or workspace:FindFirstChild("Coins") or workspace:FindFirstChild("Orbs")
-				if drops and plr.Character and plr.Character.PrimaryPart then
-					local hrp = plr.Character.PrimaryPart
-					for _, d in ipairs(drops:GetChildren()) do
-						if d:IsA("BasePart") and (d.Position - hrp.Position).Magnitude < (CONFIG.magnetRange or 120) then
-							pcall(function()
-								firetouchinterest(hrp, d, 0)
-								firetouchinterest(hrp, d, 1)
-							end)
-							STATE.collectedCount = STATE.collectedCount + 1
-						end
-					end
-				end
-			end)
-		end
-		-- Auto Rebirth
-		if CONFIG.autoRebirth and REMOTES.Rebirth then
-			pcall(function()
-				fire(REMOTES.Rebirth)
-				STATE.rebirthCount = STATE.rebirthCount + 1
-			end)
-		end
-		-- Auto Daily & Playtime Gifts
-		if CONFIG.autoDaily and REMOTES.Daily then
-			pcall(function() fire(REMOTES.Daily) end)
-		end
-		if CONFIG.autoPlaytime and REMOTES.Playtime then
-			pcall(function()
-				for i = 1, 12 do fire(REMOTES.Playtime, i) end
-			end)
-		end
-		-- Auto Quests
-		if CONFIG.autoQuests and REMOTES.Quest then
-			pcall(function() fire(REMOTES.Quest) end)
-		end
-		task.wait(1.5)
-	end
-end)
-
--- 6. Player Physics, WalkSpeed, Noclip, Anti-AFK
-RunService.Stepped:Connect(function()
-	if not alive() then return end
-	local char = plr.Character
-	if not char then return end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum then
-		if hum.WalkSpeed ~= CONFIG.walkSpeed and CONFIG.walkSpeed > 16 then
-			hum.WalkSpeed = CONFIG.walkSpeed
-		end
-		if hum.JumpPower ~= CONFIG.jumpPower and CONFIG.jumpPower > 50 then
-			hum.JumpPower = CONFIG.jumpPower
-		end
-	end
-	if CONFIG.noclip then
-		for _, p in ipairs(char:GetDescendants()) do
-			if p:IsA("BasePart") and p.CanCollide then
-				p.CanCollide = false
-			end
-		end
-	end
-end)
-
--- Infinite Jump
-UserInputService.JumpRequest:Connect(function()
-	if CONFIG.infJump and plr.Character then
-		local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-		if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
-	end
-end)
-
--- Anti-AFK Guard
-task.spawn(function()
-	while alive() do
-		if CONFIG.antiAfk then
-			pcall(function()
-				VirtualUser:Button2Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-				task.wait(0.2)
-				VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-			end)
-		end
-		task.wait(600)
-	end
-end)
-
--- ==================== Telemetry & Live Monitor System ====================
-local function parseNumberString(str)
-	if not str then return nil end
-	str = tostring(str):gsub(",", ""):gsub("%s+", "")
-	local num, suffix = str:match("^(%d+%.?%d*)([kKmMbB]?)$")
-	if not num then
-		num, suffix = str:match("(%d+%.?%d*)([kKmMbB]?)$")
-	end
-	if num then
-		local val = tonumber(num)
-		if not val then return nil end
-		if suffix == "k" or suffix == "K" then
-			val = val * 1000
-		elseif suffix == "m" or suffix == "M" then
-			val = val * 1000000
-		elseif suffix == "b" or suffix == "B" then
-			val = val * 1000000000
-		end
-		return math.floor(val)
+local function data()
+	if DataController and DataController.___X then
+		return DataController.___X
 	end
 	return nil
 end
 
 local function formatNumber(n)
-	local str = tostring(math.floor(n or 0))
-	local formatted = str:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-	if formatted:sub(1, 1) == "," then formatted = formatted:sub(2) end
-	return formatted
+	n = tonumber(n) or 0
+	if n >= 1e12 then return string.format("%.2fT", n / 1e12) end
+	if n >= 1e9 then return string.format("%.2fB", n / 1e9) end
+	if n >= 1e6 then return string.format("%.2fM", n / 1e6) end
+	if n >= 1e3 then return string.format("%.1fK", n / 1e3) end
+	return tostring(math.floor(n))
 end
 
-local function getRealRollsCount()
-	local detected = 0
+local function parseNumberString(str)
+	if not str then return nil end
+	local s = tostring(str):gsub(",", ""):gsub("%s+", "")
+	local num, suffix = s:match("([%d%.]+)%s*([kKmMbBtT]?)")
+	if not num then return nil end
+	local val = tonumber(num)
+	if not val then return nil end
+	suffix = suffix and suffix:upper() or ""
+	if suffix == "K" then val = val * 1e3
+	elseif suffix == "M" then val = val * 1e6
+	elseif suffix == "B" then val = val * 1e9
+	elseif suffix == "T" then val = val * 1e12 end
+	return math.floor(val)
+end
 
-	-- 1. leaderstats check (Number, Int, or String values)
-	local ls = plr:FindFirstChild("leaderstats")
-	if ls then
-		for _, name in ipairs({
-			"Rolls", "Roll", "TotalRolls", "Total_Rolls", "Spins", "RollCount",
-			"Roll_Count", "DiceRolls", "DicesRolled", "Dice", "Dices", "RollsAmount", "RollsCount"
-		}) do
-			local val = ls:FindFirstChild(name)
-			if val then
-				if val:IsA("IntValue") or val:IsA("NumberValue") then
-					if val.Value > detected then detected = val.Value end
-				elseif val:IsA("StringValue") then
-					local parsed = parseNumberString(val.Value)
-					if parsed and parsed > detected then detected = parsed end
-				end
-			end
-		end
+-- ==================== High-Precision Telemetry Extractor ====================
+local function getRealRollsCount()
+	-- 1. Direct Server Mirror Oracle
+	local d = data()
+	if d and d.Rolls and tonumber(d.Rolls) then
+		local rolls = tonumber(d.Rolls)
+		if rolls > STATE.rollsCount then STATE.rollsCount = rolls end
+		return rolls
 	end
 
-	-- 2. Player Data folder check (Common in Anime games)
-	for _, folderName in ipairs({ "PlayerData", "Data", "Stats", "Profile", "SaveData" }) do
+	-- 2. Leaderstats / PlayerData fallback
+	local detected = 0
+	for _, folderName in ipairs({ "leaderstats", "PlayerData", "Data", "Stats", "Profile" }) do
 		local folder = plr:FindFirstChild(folderName)
-			or (ReplicatedStorage:FindFirstChild(folderName) and ReplicatedStorage[folderName]:FindFirstChild(plr.Name))
 		if folder then
-			for _, name in ipairs({
-				"Rolls", "Roll", "TotalRolls", "Spins", "RollCount", "DiceRolls",
-				"DicesRolled", "Dice", "Dices", "RollsAmount", "RollsCount"
-			}) do
+			for _, name in ipairs({ "Rolls", "Roll", "TotalRolls", "Spins", "DicesRolled", "Dice", "Dices", "RollsAmount" }) do
 				local val = folder:FindFirstChild(name, true)
 				if val then
 					if val:IsA("IntValue") or val:IsA("NumberValue") then
@@ -782,19 +260,14 @@ local function getRealRollsCount()
 			if (g:IsA("TextLabel") or g:IsA("TextButton")) and g.Visible then
 				local txt = g.Text
 				if txt and #txt > 0 then
-					-- Pattern A: "Rolls: 1,500" or "Roll: 50" or "Spins: 100"
 					local m1 = txt:match("[Rr]olls?%s*[:#]?%s*([%d%.,]+%s*[kKmMbB]?)")
 						or txt:match("[Ss]pins?%s*[:#]?%s*([%d%.,]+%s*[kKmMbB]?)")
-						or txt:match("[Dd]ice%s*[:#]?%s*([%d%.,]+%s*[kKmMbB]?)")
 						or txt:match("สุ่ม%s*[:#]?%s*([%d%.,]+%s*[kKmMbB]?)")
 					if m1 then
 						local p = parseNumberString(m1)
 						if p and p > detected then detected = p end
 					end
-
-					-- Pattern B: "1,500 Rolls" or "1.5K Spins" or "100 ครั้ง"
 					local m2 = txt:match("([%d%.,]+%s*[kKmMbB]?)%s*[Rr]olls?")
-						or txt:match("([%d%.,]+%s*[kKmMbB]?)%s*[Ss]pins?")
 						or txt:match("([%d%.,]+%s*[kKmMbB]?)%s*ครั้ง")
 					if m2 then
 						local p = parseNumberString(m2)
@@ -805,97 +278,534 @@ local function getRealRollsCount()
 		end
 	end
 
-	if detected > STATE.rollsCount then
-		STATE.rollsCount = detected
-	end
-
+	if detected > STATE.rollsCount then STATE.rollsCount = detected end
 	return math.max(STATE.rollsCount, detected)
 end
 
--- Hook real-time changes to rolls count
-pcall(function()
-	local function attachValue(v)
-		local name = v.Name:lower()
-		if name:find("roll") or name:find("spin") or name:find("dice") then
-			v.Changed:Connect(function(newVal)
-				local parsed = type(newVal) == "number" and newVal or parseNumberString(newVal)
-				if parsed and parsed > STATE.rollsCount then
-					STATE.rollsCount = parsed
-				end
-			end)
+-- ==================== Tower & Dungeon Helpers ====================
+local TOWER_DEFINITIONS = {
+	{ id = "Dragon",     name = "Dragon Tower",      label = "Dragon Tower [Easy]",      config = "loopDragon" },
+	{ id = "Cursed",     name = "Cursed Tower",      label = "Cursed Tower [Medium]",    config = "loopCursed" },
+	{ id = "Pirate",     name = "Pirate Tower",      label = "Pirate Tower [Hard]",      config = "loopPirate" },
+	{ id = "HiddenLeaf", name = "Hidden Leaf Tower", label = "Hidden Leaf Tower [Extreme]", config = "loopLeaf" },
+	{ id = "Slayer",     name = "Slayer Tower",      label = "Slayer Tower [Nightmare]", config = "loopSlayer" },
+}
+
+local requestSkipTower = false
+
+local function getActiveTowerQueue()
+	local queue = {}
+	for _, t in ipairs(TOWER_DEFINITIONS) do
+		if CONFIG[t.config] then
+			table.insert(queue, t)
+		end
+	end
+	return queue
+end
+
+local function readTowerFloor()
+	if STATE.loopFloor and STATE.loopFloor > 0 then
+		return STATE.loopFloor
+	end
+
+	-- 1. Check Attributes on Player and Workspace
+	for _, attr in ipairs({ "Floor", "CurrentFloor", "TowerFloor", "Stage", "CurrentStage", "Wave" }) do
+		local val = plr:GetAttribute(attr) or workspace:GetAttribute(attr)
+		if type(val) == "number" and val > 0 then
+			return math.floor(val)
 		end
 	end
 
-	local ls = plr:FindFirstChild("leaderstats") or plr:WaitForChild("leaderstats", 5)
-	if ls then
-		for _, child in ipairs(ls:GetChildren()) do attachValue(child) end
-		ls.ChildAdded:Connect(attachValue)
-	end
-
-	plr.AttributeChanged:Connect(function(attr)
-		local lower = attr:lower()
-		if lower:find("roll") or lower:find("spin") or lower:find("dice") then
-			local val = plr:GetAttribute(attr)
-			local parsed = type(val) == "number" and val or parseNumberString(val)
-			if parsed and parsed > STATE.rollsCount then
-				STATE.rollsCount = parsed
-			end
-		end
-	end)
-end)
-
-local function getCurrentDungeonName()
-	local inTower = isInTower()
-
-	if inTower then
-		-- 1. Check workspace objects / attributes
-		for _, t in ipairs(TOWER_DEFINITIONS) do
-			if workspace:FindFirstChild(t.id) or workspace:FindFirstChild(t.name) then
-				return t.name
-			end
-		end
-
-		-- 2. Check PlayerGui for Tower keywords
-		local pgui = plr:FindFirstChild("PlayerGui")
-		if pgui then
-			for _, v in ipairs(pgui:GetDescendants()) do
-				if (v:IsA("TextLabel") or v:IsA("TextButton")) and v.Visible then
-					local txt = v.Text:lower()
-					for _, t in ipairs(TOWER_DEFINITIONS) do
-						if txt:find(t.id:lower()) or txt:find(t.name:lower()) then
-							return t.name
+	-- 2. Check PlayerGui Text
+	local pgui = plr:FindFirstChild("PlayerGui")
+	if pgui then
+		for _, v in ipairs(pgui:GetDescendants()) do
+			if (v:IsA("TextLabel") or v:IsA("TextButton")) and v.Visible then
+				local txt = v.Text
+				if txt and #txt > 0 then
+					local f = txt:match("[Ff]loor%s*[:#]?%s*(%d+)")
+						or txt:match("[Ss]tage%s*[:#]?%s*(%d+)")
+						or txt:match("ชั้น%s*[:#]?%s*(%d+)")
+						or txt:match("(%d+)%s*/%s*%d+")
+					if f then
+						local num = tonumber(f)
+						if num and num > 0 and num <= 500 then
+							return num
 						end
 					end
-					if txt:find("dragon") or txt:find("มังกร") then return "Dragon Tower" end
-					if txt:find("cursed") or txt:find("คำสาป") then return "Cursed Tower" end
-					if txt:find("pirate") or txt:find("โจรสลัด") then return "Pirate Tower" end
-					if txt:find("leaf") or txt:find("hidden leaf") or txt:find("นินจา") then return "Hidden Leaf Tower" end
-					if txt:find("slayer") or txt:find("นักล่าอสูร") or txt:find("อสูร") then return "Slayer Tower" end
-					if txt:find("solo") or txt:find("leveling") then return "Solo Leveling Tower" end
-					if txt:find("infinity") then return "Infinity Tower" end
 				end
 			end
 		end
+	end
 
-		-- 3. If Auto Loop actively tracked a tower name
+	return nil
+end
+
+local function isInTower()
+	if STATE.loopStatus and STATE.loopStatus:find("บอทไต่หอคอย") then return true end
+	if readTowerFloor() then return true end
+	if plr:GetAttribute("InTower") == true or plr:GetAttribute("InDungeon") == true then return true end
+
+	local pgui = plr:FindFirstChild("PlayerGui")
+	if pgui then
+		for _, name in ipairs({ "TowerUI", "Tower", "FloorUI", "DungeonUI", "TowerHUD", "TowerFrame" }) do
+			local ui = pgui:FindFirstChild(name, true)
+			if ui and ((ui:IsA("ScreenGui") and ui.Enabled) or (ui:IsA("GuiObject") and ui.Visible)) then
+				return true
+			end
+		end
+	end
+
+	local char = plr.Character
+	if char and char.PrimaryPart then
+		if char.PrimaryPart.Position.Y > 350 then return true end
+	end
+	return false
+end
+
+local function getCurrentDungeonName()
+	if isInTower() then
 		if STATE.loopCurrentTower and STATE.loopCurrentTower ~= "None" and STATE.loopCurrentTower ~= "" then
 			return STATE.loopCurrentTower
 		end
-
 		return "กำลังเล่นหอคอย (In Tower)"
 	end
-
-	-- When in Lobby
 	if CONFIG.autoLoopTowers then
 		if STATE.loopCurrentTower and STATE.loopCurrentTower ~= "None" and STATE.loopCurrentTower ~= "" then
 			return string.format("Lobby (คิวถัดไป: %s)", STATE.loopCurrentTower)
 		end
-		return "อยู่ใน Lobby (กำลังวนคิวหอคอย)"
+		return "อยู่ใน Lobby (วนคิวหอคอย)"
 	end
-
-	return "อยู่ใน Lobby (ยังไม่ได้เข้าดันเจี้ยน)"
+	return "อยู่ใน Lobby (พร้อมลงดันเจี้ยน)"
 end
 
+-- ==================== Core Automation Sub-engines ====================
+
+-- 1. Lucky & Jackpot Spin Arming
+local function armSpin()
+	if not (CONFIG.autoSpins and R.UseSpin) then return end
+	local d = data()
+	if not d then return end
+	for _, name in ipairs({ "Jackpot Spin", "Lucky Spin" }) do
+		if d.ActiveEntries and d.ActiveEntries[name] then return end
+	end
+	for _, name in ipairs({ "Jackpot Spin", "Lucky Spin" }) do
+		local item = d.Inventory and d.Inventory[name]
+		if item and (tonumber(item.amount) or 0) >= 1 then
+			pcall(function() R.UseSpin:FireServer(name) end)
+			task.wait(0.2)
+			return
+		end
+	end
+end
+
+-- 2. Server-Paced Auto Roll
+local function rollInterval()
+	if BuffController then
+		local ok, dur = pcall(BuffController.GetBuff, "Roll Duration")
+		if ok and tonumber(dur) then
+			return math.max(0.15, tonumber(dur) + 0.05)
+		end
+	end
+	return math.max(0.1, CONFIG.rollSpeed or 2.1)
+end
+
+local function doRoll()
+	if not R.RollDice then return end
+	pcall(armSpin)
+	local ok = pcall(function() return R.RollDice:InvokeServer() end)
+	if ok then
+		STATE.rollsCount = STATE.rollsCount + 1
+	end
+end
+
+-- 3. Income Collection & Slot Leveling
+local function doCollectPlace()
+	local d = data()
+	if d and R.CollectBalance then
+		for key in pairs(d.Slots or {}) do
+			pcall(function() R.CollectBalance:FireServer(tonumber(key)) end)
+		end
+	end
+	if R.EquipBest then
+		pcall(function() R.EquipBest:FireServer() end)
+	end
+end
+
+local function doLevelSlots()
+	local d = data()
+	if not d or not R.LevelUpSlot then return end
+	for key, slot in pairs(d.Slots or {}) do
+		if slot and slot.unitId then
+			pcall(function() R.LevelUpSlot:FireServer(tonumber(key)) end)
+			task.wait(0.1)
+		end
+	end
+end
+
+-- 4. Auto Dice Purchase & Equip Best
+local function doDice()
+	if not (R.BuyDice and R.EquipDice and Dice) then return end
+	local d = data()
+	if not d then return end
+	local ok, all = pcall(Dice.GetAll)
+	if not (ok and type(all) == "table") then return end
+
+	local bestAffordableKey, bestLuck = nil, 0
+	local bestOwnedKey, bestOwnedLuck = nil, 0
+	for key, def in pairs(all) do
+		local luck = tonumber(def.luck) or 0
+		local price = tonumber(def.price)
+		if d.OwnedDice and d.OwnedDice[key] then
+			if luck > bestOwnedLuck then
+				bestOwnedLuck = luck
+				bestOwnedKey = key
+			end
+		elseif price and d.Money >= price then
+			if luck > bestLuck then
+				bestLuck = luck
+				bestAffordableKey = key
+			end
+		end
+	end
+
+	if bestAffordableKey and bestLuck > bestOwnedLuck then
+		pcall(function() R.BuyDice:FireServer(bestAffordableKey) end)
+		task.wait(0.2)
+	end
+	if bestOwnedKey and d.Dice ~= bestOwnedKey then
+		pcall(function() R.EquipDice:FireServer(bestOwnedKey) end)
+		STATE.equippedDice = bestOwnedKey
+	end
+end
+
+-- 5. Auto Rebirth
+local function doRebirth()
+	if not (R.Rebirth and Rebirths) then return end
+	local d = data()
+	if not d then return end
+	local info
+	pcall(function() info = Rebirths.Get(d.Rebirth + 1) end)
+	if not info then pcall(function() info = Rebirths.GetNext(d.Rebirth) end) end
+	if info and info.cost and d.Money >= (tonumber(info.cost) * math.max(1, CONFIG.rebirthMult)) then
+		pcall(function() R.Rebirth:FireServer() end)
+		STATE.rebirthCount = STATE.rebirthCount + 1
+		task.wait(0.5)
+	end
+end
+
+-- 6. Comprehensive Auto Sell (Game Order + Bulk SellInventory)
+local function doAutoSell()
+	local d = data()
+	if not d then return end
+
+	-- 1. Apply native auto-sell sort order
+	if R.UpdateAutoSell then
+		local highestOrder = 0
+		if CONFIG.sellCommon then highestOrder = math.max(highestOrder, 1) end
+		if CONFIG.sellRare then highestOrder = math.max(highestOrder, 3) end
+		if CONFIG.sellEpic then highestOrder = math.max(highestOrder, 4) end
+		if CONFIG.sellLegendary then highestOrder = math.max(highestOrder, 5) end
+		if CONFIG.sellMythic then highestOrder = math.max(highestOrder, 6) end
+		if CONFIG.sellDivine then highestOrder = math.max(highestOrder, 7) end
+		if CONFIG.sellExotic then highestOrder = math.max(highestOrder, 8) end
+		if CONFIG.sellCelestial then highestOrder = math.max(highestOrder, 9) end
+		if CONFIG.sellSecret then highestOrder = math.max(highestOrder, 10) end
+		if CONFIG.sellHeavenly then highestOrder = math.max(highestOrder, 11) end
+		if highestOrder > 0 then
+			pcall(function() R.UpdateAutoSell:FireServer(highestOrder) end)
+		end
+	end
+
+	-- 2. Bulk Sell surplus unplaced units
+	if R.SellInventory and d.Inventory then
+		local placed = {}
+		for _, s in pairs(d.Slots or {}) do if s.unitId then placed[s.unitId] = true end end
+		for _, id in pairs(d.TowerTeam or {}) do placed[id] = true end
+
+		local sellList = {}
+		for id, u in pairs(d.Inventory) do
+			if not placed[id] and UnitConfig and UnitConfig.entries and UnitConfig.entries[u.name] then
+				local e = UnitConfig.entries[u.name]
+				local r = e.rarity or ""
+				local shouldSell = false
+				if CONFIG.sellCommon and (r:find("Common") or r:find("Uncommon")) then shouldSell = true end
+				if CONFIG.sellRare and r:find("Rare") then shouldSell = true end
+				if CONFIG.sellEpic and r:find("Epic") then shouldSell = true end
+				if CONFIG.sellLegendary and r:find("Legendary") then shouldSell = true end
+				if CONFIG.sellMythic and (r:find("Mythic") or r:find("Mythical")) then shouldSell = true end
+				if CONFIG.sellDivine and r:find("Divine") then shouldSell = true end
+				if CONFIG.sellExotic and r:find("Exotic") then shouldSell = true end
+				if CONFIG.sellCelestial and r:find("Celestial") then shouldSell = true end
+				if CONFIG.sellSecret and r:find("Secret") then shouldSell = true end
+				if CONFIG.sellHeavenly and r:find("Heavenly") then shouldSell = true end
+
+				if shouldSell then
+					table.insert(sellList, id)
+					if #sellList >= 200 then break end
+				end
+			end
+		end
+
+		if #sellList > 0 then
+			pcall(function() R.SellInventory:InvokeServer(sellList) end)
+		end
+	end
+end
+
+-- 7. Grade & Trait Rerolls on Placed Units
+local function doRerollGradeAndTrait()
+	local d = data()
+	if not d then return end
+
+	for _, slot in pairs(d.Slots or {}) do
+		local u = slot.unitId and d.Inventory and d.Inventory[slot.unitId]
+		if u then
+			local attrs = u.attributes or {}
+			-- Grade Reroll with Gems
+			if CONFIG.autoGrade and R.GradeRoll and attrs.grade ~= "神" and attrs.grade ~= "Z+" then
+				local gemCount = d.Inventory["Gems"] and tonumber(d.Inventory["Gems"].amount) or 0
+				if gemCount >= 1 then
+					pcall(function() R.GradeRoll:FireServer(slot.unitId) end)
+					task.wait(0.25)
+				end
+			end
+			-- Trait Reroll with Trait Rerolls
+			if CONFIG.autoReroll and R.TraitRoll then
+				local currentT = attrs.trait or "None"
+				STATE.currentTrait = currentT
+				if not (CONFIG.stopOnTarget and currentT:lower():find(CONFIG.targetTrait:lower())) then
+					local rerollCount = d.Inventory["Trait Reroll"] and tonumber(d.Inventory["Trait Reroll"].amount) or 0
+					if rerollCount >= 1 then
+						pcall(function() R.TraitRoll:FireServer(slot.unitId) end)
+						task.wait(0.25)
+					end
+				end
+			end
+		end
+	end
+end
+
+-- 8. High-Speed Tower Engine
+local function drainTower()
+	if not R.CancelTower then return end
+	pcall(function() R.CancelTower:InvokeServer() end)
+	for _ = 1, 30 do
+		local ok, seq = pcall(function() return R.CompleteFloor:InvokeServer() end)
+		if ok and type(seq) == "table" then
+			for _, ev in ipairs(seq) do
+				if ev.action == "ended" then return end
+			end
+		end
+		task.wait(0.2)
+	end
+end
+
+local function runTowerFast(towerName, maxFloor)
+	if not (R.PlayTower and R.CompleteFloor) then return end
+	if R.BestTowerTeam then pcall(function() R.BestTowerTeam:FireServer() end); task.wait(0.3) end
+
+	local ok, started = pcall(function() return R.PlayTower:InvokeServer(towerName) end)
+	if not (ok and started) then
+		drainTower()
+		task.wait(3.2)
+		ok, started = pcall(function() return R.PlayTower:InvokeServer(towerName) end)
+		if not (ok and started) then return false end
+	end
+
+	local curFloor = 1
+	local sawEnded = false
+	local t0 = os.clock()
+	local timeout = CONFIG.loopTimeout or 120
+	local limit = maxFloor or CONFIG.loopFloorLimit or 100
+
+	while alive() and (os.clock() - t0 < timeout) and not requestSkipTower do
+		local okF, seq = pcall(function() return R.CompleteFloor:InvokeServer() end)
+		if okF and type(seq) == "table" then
+			local done = false
+			for _, ev in ipairs(seq) do
+				if ev.action == "floorCompleted" then
+					done = true
+					curFloor = tonumber(ev.floor) or (curFloor + 1)
+					STATE.loopFloor = curFloor
+					STATE.towerFloors = STATE.towerFloors + 1
+				elseif ev.action == "ended" then
+					sawEnded = true
+					break
+				end
+			end
+			if sawEnded then break end
+			if curFloor >= limit then
+				drainTower()
+				sawEnded = true
+				break
+			end
+		end
+		task.wait(0.2)
+	end
+
+	if not sawEnded then drainTower() end
+	return true
+end
+
+-- 9. Claims and Promo Codes
+local function doClaims()
+	for _, ev in ipairs({ R.ClaimOffline, R.ClaimDaily, R.ClaimGroup }) do
+		if ev then pcall(function() ev:FireServer() end) end
+	end
+end
+
+local function doCodes()
+	if not R.RedeemCode then return end
+	for _, code in ipairs(CODES) do
+		pcall(function() R.RedeemCode:FireServer(code) end)
+		task.wait(0.2)
+	end
+end
+
+-- ==================== Worker Loops ====================
+
+-- 1. Roll Loop
+task.spawn(function()
+	while alive() do
+		if CONFIG.autoRoll then
+			pcall(doRoll)
+		end
+		task.wait(rollInterval())
+	end
+end)
+
+-- 2. Collect, Place & Level Loop
+task.spawn(function()
+	while alive() do
+		if CONFIG.autoCollect or CONFIG.autoEquipBest then
+			pcall(doCollectPlace)
+		end
+		if CONFIG.autoLevelUp then
+			pcall(doLevelSlots)
+		end
+		task.wait(4)
+	end
+end)
+
+-- 3. Auto Sell Loop
+task.spawn(function()
+	while alive() do
+		if CONFIG.autoSell or CONFIG.sellCommon or CONFIG.sellRare or CONFIG.sellEpic or CONFIG.sellLegendary then
+			pcall(doAutoSell)
+		end
+		task.wait(3.5)
+	end
+end)
+
+-- 4. Grade & Trait Rerolls Loop
+task.spawn(function()
+	while alive() do
+		if CONFIG.autoGrade or CONFIG.autoReroll then
+			pcall(doRerollGradeAndTrait)
+		end
+		task.wait(2.5)
+	end
+end)
+
+-- 5. Dice & Rebirth Loop
+task.spawn(function()
+	while alive() do
+		if CONFIG.autoBuyDice or CONFIG.autoEquipDice then
+			pcall(doDice)
+		end
+		if CONFIG.autoRebirth then
+			pcall(doRebirth)
+		end
+		task.wait(5)
+	end
+end)
+
+-- 6. Dedicated Auto Loop Towers Worker (Excluding Infinity)
+task.spawn(function()
+	while alive() do
+		if CONFIG.autoLoopTowers then
+			local queue = getActiveTowerQueue()
+			if #queue == 0 then
+				STATE.loopStatus = "ไม่มีหอคอยในคิว (เลือกอย่างน้อย 1 หอคอย)"
+				task.wait(2)
+			else
+				for _, tower in ipairs(queue) do
+					if not (alive() and CONFIG.autoLoopTowers) then break end
+					STATE.loopCurrentTower = tower.name
+					STATE.loopStatus = "บอทไต่หอคอย: " .. tower.name
+					STATE.loopFloor = 1
+					requestSkipTower = false
+
+					runTowerFast(tower.name, CONFIG.loopFloorLimit or 100)
+					STATE.loopClearedCount = STATE.loopClearedCount + 1
+					task.wait(2)
+				end
+			end
+		elseif CONFIG.autoTower then
+			-- Single tower auto climb
+			STATE.loopCurrentTower = "Dragon Tower"
+			STATE.loopStatus = "กำลังเล่นหอคอยเดี่ยว"
+			runTowerFast("Dragon Tower", 100)
+			task.wait(3)
+		else
+			STATE.loopStatus = "พร้อมทำงาน / ประจำการที่ Lobby"
+			STATE.loopFloor = 0
+			task.wait(1.5)
+		end
+	end
+end)
+
+-- 7. Claims and Daily Gifts Loop
+task.spawn(function()
+	while alive() do
+		if CONFIG.autoDaily or CONFIG.autoPlaytime or CONFIG.autoQuests then
+			pcall(doClaims)
+		end
+		task.wait(60)
+	end
+end)
+
+-- 8. Anti-AFK
+task.spawn(function()
+	while alive() do
+		if CONFIG.antiAfk then
+			pcall(function()
+				VirtualUser:Button2Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+				task.wait(0.2)
+				VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+			end)
+		end
+		task.wait(600)
+	end
+end)
+
+-- 9. Movement Mods (WalkSpeed / JumpPower / Noclip / InfJump)
+UserInputService.JumpRequest:Connect(function()
+	if CONFIG.infJump and plr.Character and plr.Character:FindFirstChildOfClass("Humanoid") then
+		plr.Character:FindFirstChildOfClass("Humanoid"):ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+end)
+
+RunService.Stepped:Connect(function()
+	if not alive() then return end
+	if plr.Character then
+		local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+		if hum then
+			if CONFIG.walkSpeed and CONFIG.walkSpeed > 16 then hum.WalkSpeed = CONFIG.walkSpeed end
+			if CONFIG.jumpPower and CONFIG.jumpPower > 50 then hum.JumpPower = CONFIG.jumpPower end
+		end
+		if CONFIG.noclip then
+			for _, part in ipairs(plr.Character:GetDescendants()) do
+				if part:IsA("BasePart") and part.CanCollide then
+					part.CanCollide = false
+				end
+			end
+		end
+	end
+end)
+
+-- ==================== Floating Monitor HUD ====================
 local function getSafeGuiParent()
 	local success, h = pcall(function() return gethui() end)
 	if success and h then return h end
@@ -914,9 +824,7 @@ local function createStatusHUD()
 	hud.ResetOnSpawn = false
 	hud.DisplayOrder = 999
 	pcall(function() hud.Parent = parent end)
-	if not hud.Parent then
-		hud.Parent = plr:FindFirstChild("PlayerGui")
-	end
+	if not hud.Parent then hud.Parent = plr:FindFirstChild("PlayerGui") end
 
 	local frame = Instance.new("Frame")
 	frame.Name = "MainFrame"
@@ -1023,7 +931,6 @@ local Window = ThawornUI:CreateWindow({
 	ToggleKey = Enum.KeyCode.RightControl,
 })
 
--- Initialize Floating Monitor HUD
 local HUD = createStatusHUD()
 if not CONFIG.showHud and HUD and HUD.Frame then
 	HUD.Frame.Visible = false
@@ -1035,7 +942,7 @@ RollTab:CreateSection("🎲 Live Roll Telemetry (สถิติการสุ�
 
 local RollStatsPara = RollTab:CreateParagraph({
 	Title = "🎲 สถิติการสุ่มลูกเต๋า (Dice Roll Status)",
-	Content = "สุ่มไปแล้ว: 0 ครั้ง | ความเร็ว: 0.05s | คุณสมบัติ: None",
+	Content = "สุ่มไปแล้ว: 0 ครั้ง | ความเร็ว: Server-paced | คุณสมบัติ: None",
 })
 
 RollTab:CreateToggle({
@@ -1044,16 +951,14 @@ RollTab:CreateToggle({
 	Flag = "ShowHud",
 	Callback = function(val)
 		CONFIG.showHud = val
-		if HUD and HUD.Frame then
-			HUD.Frame.Visible = val
-		end
+		if HUD and HUD.Frame then HUD.Frame.Visible = val end
 	end,
 })
 
 RollTab:CreateSection("Auto Rolling")
 
 RollTab:CreateToggle({
-	Name = "Auto Fast Roll (สุ่มลูกเต๋าความเร็วสูง)",
+	Name = "Auto Fast Roll (สุ่มลูกเต๋าความเร็วสูงตามรอบเซิร์ฟเวอร์)",
 	CurrentValue = CONFIG.autoRoll,
 	Flag = "AutoRoll",
 	Callback = function(val) CONFIG.autoRoll = val end,
@@ -1061,8 +966,8 @@ RollTab:CreateToggle({
 
 RollTab:CreateSlider({
 	Name = "Roll Speed Delay (ปรับความเร็วสุ่ม)",
-	Range = {0.005, 0.5},
-	Increment = 0.005,
+	Range = {0.05, 2.5},
+	Increment = 0.05,
 	Suffix = "s",
 	CurrentValue = CONFIG.rollSpeed,
 	Flag = "RollSpeed",
@@ -1070,7 +975,14 @@ RollTab:CreateSlider({
 })
 
 RollTab:CreateToggle({
-	Name = "Auto Buy Best Dice (ซื้อลูกเต๋าที่ดีที่สุด)",
+	Name = "Auto Use Lucky Spins (ใช้สปินดวง x100 / x1000 อัตโนมัติ)",
+	CurrentValue = CONFIG.autoSpins,
+	Flag = "AutoSpins",
+	Callback = function(val) CONFIG.autoSpins = val end,
+})
+
+RollTab:CreateToggle({
+	Name = "Auto Buy Best Dice (ซื้อลูกเต๋าที่ดีที่สุดตามเงินที่มี)",
 	CurrentValue = CONFIG.autoBuyDice,
 	Flag = "AutoBuyDice",
 	Callback = function(val) CONFIG.autoBuyDice = val end,
@@ -1083,29 +995,17 @@ RollTab:CreateToggle({
 	Callback = function(val) CONFIG.autoEquipDice = val end,
 })
 
-RollTab:CreateToggle({
-	Name = "Auto Drink Luck Potions (กินน้ำยาเพิ่มดวง)",
-	CurrentValue = CONFIG.autoDrinkLuck,
-	Flag = "AutoDrinkLuck",
-	Callback = function(val) CONFIG.autoDrinkLuck = val end,
-})
-
 RollTab:CreateButton({
-	Name = "Instant Roll 1x (กดสุ่มทันที)",
-	Callback = function()
-		if REMOTES.Roll then
-			fire(REMOTES.Roll)
-			STATE.rollsCount = STATE.rollsCount + 1
-		end
-	end,
+	Name = "Instant Roll 1x (กดสุ่มทันที 1 ครั้ง)",
+	Callback = function() doRoll() end,
 })
 
--- ==================== TAB 2: Traits & Reroll ====================
-local TraitTab = Window:CreateTab("Traits", 4483362458)
+-- ==================== TAB 2: Traits & Grades ====================
+local TraitTab = Window:CreateTab("Traits & Grades", 4483362458)
 TraitTab:CreateSection("Trait Management")
 
 TraitTab:CreateToggle({
-	Name = "Auto Reroll Traits (รีคุณสมบัติอัตโนมัติ)",
+	Name = "Auto Reroll Traits (รีคุณสมบัติบนตัวละครที่วางไว้)",
 	CurrentValue = CONFIG.autoReroll,
 	Flag = "AutoReroll",
 	Callback = function(val) CONFIG.autoReroll = val end,
@@ -1113,7 +1013,7 @@ TraitTab:CreateToggle({
 
 TraitTab:CreateDropdown({
 	Name = "Target Trait (คุณสมบัติที่ต้องการ)",
-	Options = {"Godly", "Monarch", "Cosmic", "Celestial", "Overlord", "Shiny", "Legendary", "Demonic"},
+	Options = {"Godly", "Monarch", "Cosmic", "Celestial", "Overlord", "Shiny", "Legendary", "Demonic", "Money", "Damage"},
 	CurrentOption = {"Godly"},
 	Flag = "TargetTrait",
 	Callback = function(opt)
@@ -1128,40 +1028,42 @@ TraitTab:CreateToggle({
 	Callback = function(val) CONFIG.stopOnTarget = val end,
 })
 
+TraitTab:CreateSection("Grade Management")
+
+TraitTab:CreateToggle({
+	Name = "Auto Grade Units (เลื่อนขั้นระดับ Grade ด้วย Gems)",
+	CurrentValue = CONFIG.autoGrade,
+	Flag = "AutoGrade",
+	Callback = function(val) CONFIG.autoGrade = val end,
+})
+
 TraitTab:CreateButton({
-	Name = "Reroll Trait 1x (รีคุณสมบัติ 1 ครั้ง)",
-	Callback = function() if REMOTES.RerollTrait then fire(REMOTES.RerollTrait) end end,
+	Name = "Reroll Grade/Trait Now (รีโรลทันที 1 ครั้ง)",
+	Callback = function() doRerollGradeAndTrait() end,
 })
 
 -- ==================== TAB 3: Inventory & Sell ====================
 local InvTab = Window:CreateTab("Inventory & Sell", 4483362458)
-InvTab:CreateSection("Team Optimization")
+InvTab:CreateSection("Team & Placement")
 
 InvTab:CreateToggle({
-	Name = "Auto Equip Best Team (สวมใส่ตัวละครที่ดีที่สุด)",
+	Name = "Auto Equip Best Units (สวมใส่ตัวละครที่สร้างเงินสูงสุด)",
 	CurrentValue = CONFIG.autoEquipBest,
 	Flag = "AutoEquipBest",
 	Callback = function(val) CONFIG.autoEquipBest = val end,
 })
 
 InvTab:CreateToggle({
-	Name = "Auto Level Up Units (อัปเลเวลตัวละคร)",
+	Name = "Auto Level Up Units (อัปเลเวลตัวละครบนพล็อต)",
 	CurrentValue = CONFIG.autoLevelUp,
 	Flag = "AutoLevelUp",
 	Callback = function(val) CONFIG.autoLevelUp = val end,
 })
 
-InvTab:CreateToggle({
-	Name = "Auto Grade Units (เลื่อนขั้นระดับ SSS)",
-	CurrentValue = CONFIG.autoGrade,
-	Flag = "AutoGrade",
-	Callback = function(val) CONFIG.autoGrade = val end,
-})
-
 InvTab:CreateSection("Auto Sell Filters (ขายตัวตามระดับความหายาก)")
 
 InvTab:CreateToggle({
-	Name = "1. Auto Sell Common (ขายระดับ Common)",
+	Name = "1. Auto Sell Common / Uncommon (ขาย Common)",
 	CurrentValue = CONFIG.sellCommon,
 	Flag = "SellCommon",
 	Callback = function(val) CONFIG.sellCommon = val end,
@@ -1230,15 +1132,14 @@ InvTab:CreateToggle({
 	Callback = function(val) CONFIG.sellHeavenly = val end,
 })
 
-InvTab:CreateParagraph({
-	Title = "🛡️ Unit Protection Note (คำเตือนการขาย)",
-	Content = "ระดับ Secret และ Heavenly เป็นระดับหายากสูงสุด ค่าเริ่มต้นจะปิดไว้เสมอ หากเปิดใช้งาน ตัวละครระดับดังกล่าวจะถูกขายทันทีที่ระบบทำงาน",
+InvTab:CreateButton({
+	Name = "Sell Junk Units Now (กดขายตัวขยะทันที)",
+	Callback = function() doAutoSell() end,
 })
 
 -- ==================== TAB 4: Tower & Combat ====================
 local TowerTab = Window:CreateTab("Tower & Combat", 4483362458)
 
--- ⭐️ DEDICATED FEATURE: AUTO TOWER LOOP (NON-INFINITY)
 TowerTab:CreateSection("Auto Tower Loop (Non-Infinity) - เล่นวนทุกหอคอย")
 
 local LoopStatusPara = TowerTab:CreateParagraph({
@@ -1255,7 +1156,7 @@ TowerTab:CreateToggle({
 		if val then
 			ThawornUI:Notify({
 				Title = "Tower Loop Started",
-				Content = "เริ่มระบบเล่นวนหอคอย (Dragon, Cursed, Pirate, Leaf, Slayer)",
+				Content = "เริ่มระบบเล่นวนหอคอยความเร็วสูง (Server Sim)",
 				Duration = 3,
 			})
 		end
@@ -1331,47 +1232,14 @@ TowerTab:CreateToggle({
 	Callback = function(val) CONFIG.loopSlayer = val end,
 })
 
-TowerTab:CreateParagraph({
-	Title = "Infinity Tower Excluded (ยกเว้น Infinity Tower 100%)",
-	Content = "Infinity Tower ถูกตัดออกจากลูปถาวร เพื่อให้ระบบเน้นฟาร์ม Gear สำคัญครบทั้ง 5 หอคอยโดยไม่ติดลูปไร้จุดสิ้นสุด",
-})
-
--- SECTION: SINGLE TOWER & COMBAT AUTOMATION
-TowerTab:CreateSection("Single Tower & Combat Automation (โหมดหอคอยเดี่ยว)")
+-- Single tower climb
+TowerTab:CreateSection("Single Tower Fast Climb (โหมดไต่หอคอยเดี่ยว)")
 
 TowerTab:CreateToggle({
 	Name = "Auto Tower Climb (ไต่หอคอยเดี่ยวอัตโนมัติ)",
 	CurrentValue = CONFIG.autoTower,
 	Flag = "AutoTower",
 	Callback = function(val) CONFIG.autoTower = val end,
-})
-
-TowerTab:CreateToggle({
-	Name = "Auto Advance Next Floor (ไปชั้นถัดไปอัตโนมัติ)",
-	CurrentValue = CONFIG.autoNextFloor,
-	Flag = "AutoNextFloor",
-	Callback = function(val) CONFIG.autoNextFloor = val end,
-})
-
-TowerTab:CreateToggle({
-	Name = "Auto Attack Tower Mobs (โจมตีมอนสเตอร์)",
-	CurrentValue = CONFIG.autoAttack,
-	Flag = "AutoAttack",
-	Callback = function(val) CONFIG.autoAttack = val end,
-})
-
-TowerTab:CreateToggle({
-	Name = "Kill Aura (ออร่ากำจัดมอนสเตอร์ระยะ 40 studs)",
-	CurrentValue = CONFIG.killAura,
-	Flag = "KillAura",
-	Callback = function(val) CONFIG.killAura = val end,
-})
-
-TowerTab:CreateToggle({
-	Name = "Auto Claim Floor Chests (รับกล่องรางวัลหอคอย)",
-	CurrentValue = CONFIG.claimChests,
-	Flag = "ClaimChests",
-	Callback = function(val) CONFIG.claimChests = val end,
 })
 
 -- Helper to safely update ThawornUI / Rayfield Paragraphs without crashing
@@ -1395,7 +1263,6 @@ task.spawn(function()
 			local inTowerNow = isInTower()
 			local floor = readTowerFloor() or STATE.loopFloor
 
-			-- Dynamic intelligent status derivation
 			local status = "พร้อมทำงาน / ประจำการที่ Lobby"
 
 			if inTowerNow then
@@ -1410,7 +1277,7 @@ task.spawn(function()
 				if CONFIG.autoLoopTowers then
 					status = STATE.loopStatus or "กำลังเตรียมเข้าหอคอยถัดไป..."
 				elseif CONFIG.autoRoll then
-					status = string.format("กำลังสุ่มลูกเต๋าความเร็วสูง (%.3fs)", CONFIG.rollSpeed or 0.05)
+					status = "กำลังสุ่มลูกเต๋าความเร็วสูง"
 				elseif CONFIG.autoReroll then
 					status = string.format("กำลังรีโรลหา Trait: %s", CONFIG.targetTrait or "All")
 				else
@@ -1418,7 +1285,6 @@ task.spawn(function()
 				end
 			end
 
-			-- 1. Update On-Screen Draggable HUD
 			if HUD and HUD.Frame and HUD.Frame.Visible then
 				HUD.Rolls.Text = string.format("🎲 สุ่มลูกเต๋า: %s ครั้ง", formatNumber(rolls))
 				if inTowerNow and floor and floor > 0 then
@@ -1429,18 +1295,16 @@ task.spawn(function()
 				HUD.Status.Text = string.format("⏱️ สถานะ: %s", status)
 			end
 
-			-- 2. Update RollTab Paragraph
 			updateParagraph(RollStatsPara,
 				"🎲 สถิติการสุ่มลูกเต๋า (Live Roll Telemetry)",
-				string.format("สุ่มไปแล้ว: %s ครั้ง\nความเร็วสุ่ม: %.3fs\nคุณสมบัติล่าสุด: %s\nสถานะการสุ่ม: %s",
+				string.format("สุ่มไปแล้ว: %s ครั้ง\nความเร็วสุ่ม: Server-Paced (%.2fs)\nคุณสมบัติล่าสุด: %s\nสถานะการสุ่ม: %s",
 					formatNumber(rolls),
-					CONFIG.rollSpeed or 0.05,
+					rollInterval(),
 					STATE.currentTrait or "None",
 					CONFIG.autoRoll and "กำลังสุ่มต่อเนื่อง" or "หยุดชั่วคราว"
 				)
 			)
 
-			-- 3. Update TowerTab Paragraph
 			updateParagraph(LoopStatusPara,
 				"🏰 สถานะดันเจี้ยน & หอคอย (Live Dungeon Status)",
 				string.format("ดันเจี้ยนที่กำลังเล่น: %s\nชั้นปัจจุบัน: %s / %d\nสถานะ: %s\nเคลียร์แล้ว: %d รอบ (Infinity Tower: ปิดกั้นถาวร)",
@@ -1456,76 +1320,55 @@ task.spawn(function()
 	end
 end)
 
--- ==================== TAB 5: Farm & Rewards ====================
-local FarmTab = Window:CreateTab("Farm & Rewards", 4483362458)
-FarmTab:CreateSection("Auto Farming & Economy")
+-- ==================== TAB 5: Farm & Economy ====================
+local FarmTab = Window:CreateTab("Farm & Economy", 4483362458)
+FarmTab:CreateSection("Plot Income & Rebirth")
 
 FarmTab:CreateToggle({
-	Name = "Magnet Auto Collect (ดูดเหรียญ/กล่อง/อัญมณี)",
+	Name = "Auto Collect Slot Balance (เก็บเงินจากตัวละครบนพล็อต)",
 	CurrentValue = CONFIG.autoCollect,
 	Flag = "AutoCollect",
 	Callback = function(val) CONFIG.autoCollect = val end,
 })
 
-FarmTab:CreateSlider({
-	Name = "Magnet Range (ระยะการดูด)",
-	Range = {50, 300},
-	Increment = 10,
-	Suffix = "studs",
-	CurrentValue = CONFIG.magnetRange,
-	Flag = "MagnetRange",
-	Callback = function(val) CONFIG.magnetRange = val end,
-})
-
 FarmTab:CreateToggle({
-	Name = "Auto Rebirth (เกิดใหม่อัตโนมัติ)",
+	Name = "Auto Rebirth (เกิดใหม่อัตโนมัติเมื่อเงินครบ)",
 	CurrentValue = CONFIG.autoRebirth,
 	Flag = "AutoRebirth",
 	Callback = function(val) CONFIG.autoRebirth = val end,
 })
 
+FarmTab:CreateSlider({
+	Name = "Rebirth Cost Multiplier (คูณเงินสำรองก่อนเกิดใหม่)",
+	Range = {1, 10},
+	Increment = 1,
+	Suffix = "x",
+	CurrentValue = CONFIG.rebirthMult,
+	Flag = "RebirthMult",
+	Callback = function(val) CONFIG.rebirthMult = val end,
+})
+
 FarmTab:CreateToggle({
-	Name = "Auto Claim Daily Rewards (รับของขวัญรายวัน)",
+	Name = "Auto Claim Daily & Offline Rewards (รับรางวัลประจำวัน)",
 	CurrentValue = CONFIG.autoDaily,
 	Flag = "AutoDaily",
 	Callback = function(val) CONFIG.autoDaily = val end,
 })
 
-FarmTab:CreateToggle({
-	Name = "Auto Claim Playtime Gifts 1-12 (รับของแจกตามเวลา)",
-	CurrentValue = CONFIG.autoPlaytime,
-	Flag = "AutoPlaytime",
-	Callback = function(val) CONFIG.autoPlaytime = val end,
-})
-
-FarmTab:CreateToggle({
-	Name = "Auto Claim Quests (รับเควสต์อัตโนมัติ)",
-	CurrentValue = CONFIG.autoQuests,
-	Flag = "AutoQuests",
-	Callback = function(val) CONFIG.autoQuests = val end,
-})
-
 FarmTab:CreateButton({
 	Name = "Redeem All Promo Codes (กดรับโค้ดแจกฟรีทั้งหมด)",
 	Callback = function()
-		local redeemed = 0
-		if REMOTES.Code then
-			for _, code in ipairs(CODES) do
-				pcall(function() fire(REMOTES.Code, code) end)
-				redeemed = redeemed + 1
-				task.wait(0.2)
-			end
-		end
+		doCodes()
 		ThawornUI:Notify({
 			Title = "thawornHuB",
-			Content = "ส่งคำสั่งรับโค้ดทั้งหมด " .. tostring(redeemed) .. " โค้ดเรียบร้อย!",
+			Content = "ส่งคำสั่งรับโค้ดทั้งหมดเรียบร้อย!",
 			Duration = 3,
 			Image = 4483362458,
 		})
 	end,
 })
 
--- ==================== TAB 6: Player & Performance ====================
+-- ==================== TAB 6: Player & FPS ====================
 local PlayerTab = Window:CreateTab("Player & FPS", 4483362458)
 PlayerTab:CreateSection("Movement Mods")
 
@@ -1605,7 +1448,7 @@ EngineTab:CreateSection("Integrated Community Hubs")
 
 EngineTab:CreateParagraph({
 	Title = "Zero-Telemetry Protection Guaranteed",
-	Content = "เอนจินของทั้ง AKkiwi และ ScriptBlox ถูกเชื่อมโยงให้รันได้โดยตรง พร้อมระบบป้องกันความเป็นส่วนตัวที่ตัด Telemetry Spyware ออก 100%",
+	Content = "เอนจินของทั้ง AKkiwi และ ScriptBlox ถูกเชื่อมโยงให้รันได้โดยตรง พร้อมระบบป้องกันความเป็นส่วนตัวที่ตัด Telemetry ออก 100%",
 })
 
 EngineTab:CreateButton({
@@ -1671,7 +1514,7 @@ EngineTab:CreateButton({
 
 ThawornUI:Notify({
 	Title = "thawornHuB",
-	Content = "Anime Dice Powerhouse Suite พร้อมใช้งาน (7 แท็บ / 35+ ฟังก์ชัน)!",
+	Content = "Anime Dice Powerhouse Suite v2.0 พร้อมใช้งาน (Genuine Engine)! ",
 	Duration = 5,
 	Image = 4483362458,
 })
