@@ -75,10 +75,11 @@ local CONFIG = {
 	auto         = false,  -- master switch
 
 	autoRun      = true,   -- spawn, drive, end, repeat
-	speed        = 100,    -- studs/s; see the Speed note in the header
-	adaptive     = true,   -- back off after an early correction, creep back up
-	ghostObstacles = true, -- rocks/walls in front of the bumper lose collision (local)
-	centerOnStart = true,  -- lift car and align to road center on spawn
+	speed          = 100,    -- studs/s; see the Speed note in the header
+	adaptive       = true,   -- back off after an early correction, creep back up
+	ghostObstacles = true,   -- rocks/walls in front of the bumper lose collision (local)
+	deleteObstacles= true,   -- true deletion/hiding of obstacles (CFrame = 0, -10000, 0 / transparency = 1)
+	centerOnStart  = true,   -- lift car and align to road center on spawn
 	endOnStall   = true,   -- end the run once the distance stops growing
 	stallSeconds = 3,
 	zoneData     = "",     -- learned "at:spd,at:spd" speed zones; a STRING because
@@ -770,12 +771,17 @@ end
 -- pass through completely EXCEPT Zombies! Zombies stay solid to crush & earn cash.
 -- Road slabs, ramps, and terrain below wheels are strictly preserved so car never drops.
 
+-- ==================== High-Precision Obstacle Removal Engine ====================
+-- Rule: ALL obstacles (rocks, walls, fences, pillars, barricades, other cars)
+-- are ghosted / deleted EXCEPT Zombies! Zombies stay solid to crush & earn cash.
+-- Road slabs, ramps, and driving ground under wheels are strictly preserved.
+
 local function isZombie(p)
 	if not p or not p.Parent then return false end
 	local m = p:FindFirstAncestorOfClass("Model")
 	if m then
 		local mn = m.Name:lower()
-		if mn:find("zombie") or mn:find("boss") then return true end
+		if mn:find("zombie") or mn:find("boss") or mn:find("undead") or mn:find("mutant") then return true end
 		local mp = m.Parent and m.Parent.Name or ""
 		if mp == "ClientZombies" or mp == "ClientBosses" or mp == "Zombies" or mp == "Bosses" then
 			return true
@@ -793,89 +799,167 @@ end
 
 local activeGroundParts = {}
 local function isRoadOrFloor(part, groundY)
+	if not part or not part:IsA("BasePart") then return false end
 	if activeGroundParts[part] then return true end
+
 	local pName = part.Name:lower()
-	local parName = part.Parent and part.Parent.Name:lower() or ""
 
-	-- 1. Explicit road / floor keywords
-	if pName:find("floor") or pName:find("road") or pName:find("ramp") or pName:find("track")
-		or pName:find("ground") or pName:find("asphalt") or pName:find("baseplate") or pName:find("slab") then
-		return true
-	end
-	if parName:find("floor") or parName:find("road") or parName:find("track") then
-		return true
+	-- Obstacle keywords MUST NEVER be treated as road, even if under a Road folder!
+	if pName:find("rock") or pName:find("wall") or pName:find("barrier") 
+		or pName:find("obstacle") or pName:find("debris") or pName:find("prop")
+		or pName:find("fence") or pName:find("pole") or pName:find("pillar")
+		or pName:find("boulder") or pName:find("hump") or pName:find("stair")
+		or (pName:find("block") and not pName:find("base")) then
+		return false
 	end
 
-	-- 2. Giant floor slab (e.g. 375 x 2 x 948 in Stage_2)
 	local s = part.Size
-	if math.max(s.X, s.Z) > 180 and math.min(s.X, s.Y, s.Z) <= 4 then
+
+	-- 1. Giant horizontal road slabs (e.g. 375 x 2 x 948 in Stage_2)
+	if (s.X > 150 or s.Z > 150) and s.Y <= 6 then
 		return true
 	end
 
-	-- 3. Long tilted ramp planks (e.g. 6 x 1 x 393 start ramp)
-	if math.max(s.X, s.Y, s.Z) > 200 and math.min(s.X, s.Y, s.Z) <= 3 then
+	-- 2. Long tilted ramp planks (e.g. 6 x 1 x 393 start ramp)
+	if math.max(s.X, s.Y, s.Z) > 180 and math.min(s.X, s.Y, s.Z) <= 4 then
 		return true
 	end
 
-	-- 4. Part whose top is at or below driving surface level
+	-- 3. Baseplate / Terrain
+	if part:IsA("Terrain") or pName == "baseplate" then
+		return true
+	end
+
+	-- 4. Part whose top is AT OR BELOW ground level (actual surface beneath wheels)
 	local _, hy = extents(part)
-	if part.Position.Y + hy <= groundY + 1.2 then
+	if groundY and (part.Position.Y + hy <= groundY + 1.5) then
 		return true
 	end
 
 	return false
 end
 
-local stagesFolder = nil
-local gameFolder = nil
-local carsFolder = nil
+local originalCFrames = {}
+local originalTransparency = {}
+
+local function ghostPart(p)
+	if not p or not p:IsA("BasePart") then return end
+	if not p.CanCollide and ghosted[p] then return end
+
+	if not originalCFrames[p] then
+		originalCFrames[p] = p.CFrame
+		originalTransparency[p] = p.Transparency
+	end
+
+	p.CanCollide = false
+	p.CanTouch = false
+	p.CanQuery = false
+	ghosted[p] = true
+	STATE.ghosted = (STATE.ghosted or 0) + 1
+
+	if CONFIG.deleteObstacles then
+		pcall(function()
+			p.Transparency = 1
+			p.CFrame = CFrame.new(0, -10000, 0)
+		end)
+	else
+		pcall(function()
+			if p.Transparency < 0.5 then
+				p.Transparency = 0.7
+			end
+		end)
+	end
+end
 
 local function ghostAround(pp, axis, groundY)
 	if not CONFIG.ghostObstacles then return end
-	gameFolder = gameFolder or workspace:FindFirstChild("Game")
-	stagesFolder = stagesFolder or (gameFolder and gameFolder:FindFirstChild("Stages"))
-	carsFolder = carsFolder or workspace:FindFirstChild("Cars")
-
-	local center = pp.Position + axis * 140 + Vector3.new(0, 20, 0)
+	local myCarModel = myCar()
+	local center = pp.Position + axis * 120 + Vector3.new(0, 15, 0)
 	local box = CFrame.lookAt(center, center + axis)
 
-	local scanTargets = {}
-	if stagesFolder then table.insert(scanTargets, stagesFolder) end
-	if gameFolder then table.insert(scanTargets, gameFolder) end
-	if carsFolder then table.insert(scanTargets, carsFolder) end
-	if #scanTargets == 0 then table.insert(scanTargets, workspace) end
-
 	local params = OverlapParams.new()
-	params.FilterType = Enum.RaycastFilterType.Include
-	params.FilterDescendantsInstances = scanTargets
-	params.RespectCanCollide = true
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local excludes = {}
+	if plr.Character then table.insert(excludes, plr.Character) end
+	if myCarModel then table.insert(excludes, myCarModel) end
+	params.FilterDescendantsInstances = excludes
 
-	local myCarModel = myCar()
-	for _, p in ipairs(workspace:GetPartBoundsInBox(box, Vector3.new(400, 80, 300), params)) do
-		if p.CanCollide and not (myCarModel and p:IsDescendantOf(myCarModel)) and not (plr.Character and p:IsDescendantOf(plr.Character)) then
-			-- Rule: ALL obstacles pass through EXCEPT Zombies!
-			if not isZombie(p) then
-				if not isRoadOrFloor(p, groundY) then
-					p.CanCollide = false
-					ghosted[p] = true
-					STATE.ghosted = (STATE.ghosted or 0) + 1
-				end
-			end
+	for _, p in ipairs(workspace:GetPartBoundsInBox(box, Vector3.new(350, 80, 260), params)) do
+		if not isZombie(p) and not isRoadOrFloor(p, groundY) then
+			ghostPart(p)
 		end
 	end
 end
 
-local function applyGhosts() end -- kept for the panel toggle; the run loop does the work
-local ghostConn
+local function clearAllStageObstacles()
+	local count = 0
+	local car = myCar()
+	local groundY = (car and car.PrimaryPart and car.PrimaryPart.Position.Y) or 90
+	local stages = (workspace:FindFirstChild("Game") and workspace.Game:FindFirstChild("Stages")) 
+		or workspace:FindFirstChild("Stages") 
+		or workspace
+	for _, p in ipairs(stages:GetDescendants()) do
+		if p:IsA("BasePart") and not isZombie(p) and not isRoadOrFloor(p, groundY) then
+			local pName = p.Name:lower()
+			if pName:find("rock") or pName:find("wall") or pName:find("barrier") 
+				or pName:find("obstacle") or pName:find("debris") or pName:find("prop") 
+				or pName:find("hump") or pName:find("stair") or pName:find("boulder") then
+				ghostPart(p)
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
 
 local function restoreGhosts()
-	if ghostConn then ghostConn:Disconnect() ghostConn = nil end
 	for part in pairs(ghosted) do
-		pcall(function() part.CanCollide = true end)
+		pcall(function()
+			part.CanCollide = true
+			part.CanTouch = true
+			part.CanQuery = true
+			if originalCFrames[part] then
+				part.CFrame = originalCFrames[part]
+			end
+			if originalTransparency[part] then
+				part.Transparency = originalTransparency[part]
+			end
+		end)
 	end
 	table.clear(ghosted)
+	table.clear(originalCFrames)
+	table.clear(originalTransparency)
 	table.clear(activeGroundParts)
 end
+
+-- Continuous Obstacle Removal & Ghosting Background Worker (12.5 Hz)
+task.spawn(function()
+	while alive() do
+		if CONFIG.ghostObstacles then
+			pcall(function()
+				local car = myCar()
+				if car and car.PrimaryPart then
+					local pp = car.PrimaryPart
+					local axis = car:GetAttribute("RunAxis") or pp.CFrame.LookVector
+					axis = Vector3.new(axis.X, 0, axis.Z)
+					axis = axis.Magnitude > 0 and axis.Unit or Vector3.new(1, 0, 0)
+
+					local down = workspace:Raycast(pp.Position + Vector3.new(0, 2, 0), Vector3.new(0, -35, 0), rayParams)
+					local groundY = down and down.Position.Y or (pp.Position.Y - 2.5)
+					if down and down.Instance then activeGroundParts[down.Instance] = true end
+
+					local f1 = workspace:Raycast(pp.Position + axis * 30 + Vector3.new(0, 8, 0), Vector3.new(0, -45, 0), rayParams)
+					if f1 and f1.Instance then activeGroundParts[f1.Instance] = true end
+					local f2 = workspace:Raycast(pp.Position + axis * 65 + Vector3.new(0, 12, 0), Vector3.new(0, -55, 0), rayParams)
+					if f2 and f2.Instance then activeGroundParts[f2.Instance] = true end
+
+					ghostAround(pp, axis, groundY)
+				end
+			end)
+		end
+		task.wait(0.08)
+	end
+end)
 
 -- Center detection: Finds road center line Z from Stage geometry or Lobby
 local function getRoadCenterZ()
@@ -1037,12 +1121,9 @@ local function doRun(manual)
 		if vd > lastVd + 1 then lastVd, lastGrow = vd, os.clock() end
 		STATE.lastDist = vd
 		if (car:GetAttribute("Fuel") or 1) <= 0 then task.wait(1) break end
-		-- Fell through a floor that was ghosted by mistake: stop ghosting for the
-		-- session rather than losing every run the same way.
+		-- Fell through track / ended run
 		if pp.Position.Y < lastGround - 40 then
-			CONFIG.ghostObstacles = false
-			restoreGhosts()
-			note("fell through the track - obstacle ghosting switched off")
+			note("car fell below track - ending run")
 			break
 		end
 		if CONFIG.endOnStall and os.clock() - t0 > 5 and os.clock() - lastGrow > CONFIG.stallSeconds then break end
@@ -1313,12 +1394,33 @@ FarmTab:CreateToggle({
 })
 
 FarmTab:CreateToggle({
-	Name = "Ghost Obstacles (No-Clip All Except Zombies)",
+	Name = "Ghost & Delete Obstacles (ลบ/ทะลุสิ่งกีดขวาง ยกเว้นซอมบี้)",
 	CurrentValue = CONFIG.ghostObstacles,
 	Flag = "GhostObstacles",
 	Callback = function(val)
 		CONFIG.ghostObstacles = val
 		if not val then restoreGhosts() end
+	end,
+})
+
+FarmTab:CreateToggle({
+	Name = "True Delete Mode (ลบสิ่งกีดขวางให้หายไปเลย 100%)",
+	CurrentValue = CONFIG.deleteObstacles,
+	Flag = "DeleteObstacles",
+	Callback = function(val)
+		CONFIG.deleteObstacles = val
+	end,
+})
+
+FarmTab:CreateButton({
+	Name = "Clean All Road Obstacles Now (ลบสิ่งกีดขวางทั้งด่านทันที)",
+	Callback = function()
+		local count = clearAllStageObstacles()
+		Rayfield:Notify({
+			Title = "thawornHuB",
+			Content = string.format("ลบสิ่งกีดขวางบนเส้นทางเรียบร้อย (%d ชิ้น)", count),
+			Duration = 3,
+		})
 	end,
 })
 
