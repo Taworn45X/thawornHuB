@@ -75,7 +75,7 @@ local CONFIG = {
 	auto         = false,  -- master switch
 
 	autoRun      = true,   -- spawn, drive, end, repeat
-	speed          = 100,    -- studs/s; see the Speed note in the header
+	speed          = 125,    -- studs/s; upgraded speed (safe 120-130 studs/s)
 	adaptive       = true,   -- back off after an early correction, creep back up
 	ghostObstacles = true,   -- rocks/walls in front of the bumper lose collision (local)
 	deleteObstacles= true,   -- true deletion/hiding of obstacles (CFrame = 0, -10000, 0 / transparency = 1)
@@ -112,6 +112,15 @@ local CONFIG = {
 	autoQuests   = true,
 	autoDrops    = true,   -- claim Loot Rain / Zeus event crates
 	antiAfk      = true,
+
+	-- Hollow Dungeon Event Automations
+	autoDungeonJoin     = true,   -- Auto enter dungeon when gate opens / countdown ready
+	autoDungeonRun      = true,   -- Dynamic Gate Sensor runner in Hollow Dungeon
+	autoDungeonClaim    = true,   -- Auto claim rewards on "RUN OVER" screen
+	autoEventMilestones = true,   -- Auto claim event mastery/milestones (Zone 2, 4, 6... 50)
+	autoEventQuests     = true,   -- Auto claim event quests (zombies, distance, etc.)
+	autoEventShop       = false,  -- Auto buy target item in Event Shop
+	eventShopTarget     = "None", -- Target item to auto-buy
 }
 
 local STATE = {
@@ -1357,7 +1366,7 @@ local function doRun(manual)
 	local hum = humanoid()
 	local serverTop = car:GetAttribute("TopSpeed") or 0
 	local spd = targetSpeed(serverTop)
-	local accel = math.max(car:GetAttribute("Accel") or 0, 40)
+	local accel = math.max(car:GetAttribute("Accel") or 0, 65)
 
 	if car:GetAttribute("TopSpeed") ~= spd then car:SetAttribute("TopSpeed", spd) end
 	if (car:GetAttribute("Accel") or 0) < accel then car:SetAttribute("Accel", accel) end
@@ -1566,6 +1575,8 @@ local function doRun(manual)
 
 	RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value, function()
 		if not pp.Parent then return end
+		-- If in Dungeon, suspend Overworld steering to prevent lateral drift
+		if pp.Position.Y > 400 or (isDungeonActive and isDungeonActive()) then return end
 		local nowAlong = (pp.Position - origin):Dot(axis)
 		local cur = zoneSpeed(nowAlong)
 		if car:GetAttribute("TopSpeed") ~= cur then car:SetAttribute("TopSpeed", cur) end
@@ -1630,6 +1641,11 @@ local function doRun(manual)
 	local lastVd, lastGrow = 0, os.clock()
 	while alive() and car.Parent and (manual or (CONFIG.auto and CONFIG.autoRun)) do
 		task.wait(0.25)
+		-- Seamless hand-off if car teleports into Hollow Dungeon
+		if pp.Position.Y > 400 or (isDungeonActive and isDungeonActive()) then
+			note("car transitioned to hollow dungeon - handing over to dungeon runner")
+			break
+		end
 		local vd = car:GetAttribute("ValidatedDistance") or 0
 		if vd > lastVd + 1 then lastVd, lastGrow = vd, os.clock() end
 		STATE.lastDist = vd
@@ -1747,6 +1763,333 @@ local function doQuests()
 	pcall(function() Packets.ClaimOffline:Fire() end)
 end
 
+---------------------------------------------------- hollow dungeon & event -----
+
+local EVENT_SHOP_ITEMS = {
+	["Hollow Blaster (15.0K)"] = { parent = "Big", name = "Big", cost = 15000 },
+	["Bone Ram"]               = { parent = "Small", name = "BoneRam", cost = 1000 },
+	["Graveyard Wheel"]        = { parent = "Small", name = "GraveyardWheel", cost = 1000 },
+	["Soul Lantern Fuel"]      = { parent = "Small", name = "SoulLanternFuel", cost = 1500 },
+	["Spectral Wheel"]         = { parent = "Small", name = "SpectralWheel", cost = 2000 },
+	["Bone Repeater"]          = { parent = "Small", name = "BoneRepeater", cost = 2500 },
+	["Phantom Turbo"]          = { parent = "Small", name = "PhantomTurbo", cost = 5000 },
+	["Crypt Engine"]           = { parent = "Small", name = "CryptEngine", cost = 7500 },
+}
+
+local function isDungeonActive()
+	local hd = plr.PlayerGui:FindFirstChild("HollowDungeon")
+	if hd then
+		local runGui = hd:FindFirstChild("Run")
+		if runGui and runGui.Visible then return true end
+		local resGui = hd:FindFirstChild("Results")
+		if resGui and resGui.Visible then return true end
+	end
+	local hr = workspace:FindFirstChild("HollowRuns")
+	if hr and #hr:GetChildren() > 0 then return true end
+	return false
+end
+
+local function isGateAhead(pp)
+	-- 1. Lookahead Raycast 38 studs forward (-Z)
+	local rayStart = pp.Position + Vector3.new(0, 3.5, 0)
+	local rayDir = Vector3.new(0, 0, -38)
+	local hit = workspace:Raycast(rayStart, rayDir, rayParams)
+	if hit and hit.Instance then
+		local hn = hit.Instance.Name:lower()
+		local pn = hit.Instance.Parent and hit.Instance.Parent.Name:lower() or ""
+		if hn:find("gate") or hn:find("leaf") or hn:find("sign") or hn:find("door") or pn:find("gate") then
+			return true, hit.Distance
+		end
+	end
+
+	-- 2. Direct inspection of workspace.HollowRuns Zone Gate Leaves
+	local hr = workspace:FindFirstChild("HollowRuns")
+	if hr then
+		for _, zone in ipairs(hr:GetChildren()) do
+			local gate = zone:FindFirstChild("Gate")
+			if gate then
+				local lLeaf = gate:FindFirstChild("Left Gate Leaf")
+				local rLeaf = gate:FindFirstChild("Right Gate Leaf")
+				for _, leaf in ipairs({lLeaf, rLeaf}) do
+					if leaf and leaf:IsA("BasePart") and leaf.CanCollide then
+						local dz = pp.Position.Z - leaf.Position.Z
+						if dz > 0 and dz < 42 and math.abs(pp.Position.X - leaf.Position.X) < 25 then
+							return true, dz
+						end
+					end
+				end
+			end
+		end
+	end
+	return false, 0
+end
+
+local function claimDungeonResults()
+	local hd = plr.PlayerGui:FindFirstChild("HollowDungeon")
+	if hd and hd:FindFirstChild("Results") and hd.Results.Visible then
+		local closeBtn = hd.Results:FindFirstChild("Contents")
+			and hd.Results.Contents:FindFirstChild("Buttons")
+			and hd.Results.Contents.Buttons:FindFirstChild("Close")
+		if closeBtn and closeBtn.Visible then
+			pcall(function()
+				if firesignal then firesignal(closeBtn.Activated) end
+			end)
+			pcall(function()
+				local vim = game:GetService("VirtualInputManager")
+				local pos = closeBtn.AbsolutePosition + closeBtn.AbsoluteSize / 2
+				vim:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
+				task.wait(0.05)
+				vim:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
+			end)
+			note("claimed hollow dungeon rewards")
+			return true
+		end
+	end
+	return false
+end
+
+local function tryJoinDungeon()
+	local mg = plr.PlayerGui:FindFirstChild("MainGui")
+	if mg and mg:FindFirstChild("HUD") then
+		local dBtn = mg.HUD:FindFirstChild("DungeonButton")
+		if dBtn and dBtn.Visible then
+			local alert = dBtn:FindFirstChild("Alert")
+			local cd = mg.HUD:FindFirstChild("DungeonCountdown")
+			local timer = cd and cd:FindFirstChild("Countdown") and cd.Countdown:FindFirstChild("Timer")
+			local timerText = timer and timer.Text or ""
+			local isReady = (alert and alert.Visible)
+				or timerText:lower():find("ready")
+				or timerText:lower():find("open")
+				or timerText:lower():find("now")
+				or timerText:lower():find("start")
+
+			if isReady then
+				pcall(function()
+					if firesignal then firesignal(dBtn.Activated) end
+				end)
+				pcall(function()
+					local vim = game:GetService("VirtualInputManager")
+					local pos = dBtn.AbsolutePosition + dBtn.AbsoluteSize / 2
+					vim:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
+					task.wait(0.05)
+					vim:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
+				end)
+				note("activated dungeon entry button")
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function claimEventMilestones()
+	local mg = plr.PlayerGui:FindFirstChild("MainGui")
+	local em = mg and mg:FindFirstChild("Menu") and mg.Menu:FindFirstChild("EventMenu")
+	if not em then return end
+	local mastery = em:FindFirstChild("Contents") and em.Contents:FindFirstChild("Mastery")
+	local scroll = mastery and mastery:FindFirstChild("ScrollingFrame")
+	if not scroll then return end
+	for _, child in ipairs(scroll:GetChildren()) do
+		if child.Name:sub(1, 6) == "Reward" then
+			local claimBtn = child:FindFirstChild("Claim")
+			if claimBtn and claimBtn:IsA("ImageButton") and claimBtn.Visible then
+				pcall(function()
+					if firesignal then firesignal(claimBtn.Activated) end
+				end)
+			end
+		end
+	end
+end
+
+local function claimEventQuests()
+	local mg = plr.PlayerGui:FindFirstChild("MainGui")
+	local em = mg and mg:FindFirstChild("Menu") and mg.Menu:FindFirstChild("EventMenu")
+	if not em then return end
+	local quests = em:FindFirstChild("Contents") and em.Contents:FindFirstChild("Quests")
+	local scroll = quests and quests:FindFirstChild("ScrollingFrame")
+	local qFolder = scroll and scroll:FindFirstChild("Quests")
+	if not qFolder then return end
+	for _, qFrame in ipairs(qFolder:GetChildren()) do
+		if qFrame:IsA("Frame") then
+			local claimBtn = qFrame:FindFirstChild("Claim") or qFrame:FindFirstChild("ClaimButton")
+			if claimBtn and claimBtn:IsA("ImageButton") and claimBtn.Visible then
+				pcall(function()
+					if firesignal then firesignal(claimBtn.Activated) end
+				end)
+			end
+		end
+	end
+end
+
+local function readCryptTokens()
+	local mg = plr.PlayerGui:FindFirstChild("MainGui")
+	local em = mg and mg:FindFirstChild("Menu") and mg.Menu:FindFirstChild("EventMenu")
+	local tb = em and em:FindFirstChild("TokenBalance")
+	if tb then
+		local txt = tb:FindFirstChildWhichIsA("TextLabel", true)
+		if txt and txt.Text then
+			local numStr = txt.Text:gsub("[^%d%.]", "")
+			local val = tonumber(numStr) or 0
+			if txt.Text:upper():find("K") then val = val * 1000 end
+			if txt.Text:upper():find("M") then val = val * 1000000 end
+			return val
+		end
+	end
+	return 0
+end
+
+local function buyEventShopTarget()
+	local targetKey = CONFIG.eventShopTarget
+	if not targetKey or targetKey == "None" then return end
+	local info = EVENT_SHOP_ITEMS[targetKey]
+	if not info then return end
+
+	local tokens = readCryptTokens()
+	if tokens < info.cost then return end
+
+	local mg = plr.PlayerGui:FindFirstChild("MainGui")
+	local em = mg and mg:FindFirstChild("Menu") and mg.Menu:FindFirstChild("EventMenu")
+	local shop = em and em:FindFirstChild("Contents") and em.Contents:FindFirstChild("EventShop")
+	if not shop then return end
+
+	local pFrame = shop:FindFirstChild(info.parent)
+	if not pFrame then return end
+
+	local itemContainer = (info.parent == "Big") and pFrame or pFrame:FindFirstChild(info.name)
+	if not itemContainer then return end
+
+	local buyBtn = itemContainer:FindFirstChild("BuyButton")
+	if buyBtn and buyBtn:IsA("ImageButton") and buyBtn.Visible then
+		pcall(function()
+			if firesignal then firesignal(buyBtn.Activated) end
+		end)
+		pcall(function()
+			local vim = game:GetService("VirtualInputManager")
+			local pos = buyBtn.AbsolutePosition + buyBtn.AbsoluteSize / 2
+			vim:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
+			task.wait(0.05)
+			vim:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
+		end)
+		note("bought event item: " .. targetKey)
+		task.wait(1)
+	end
+end
+
+local function doDungeonRun()
+	STATE.phase = "dungeon"
+	note("entering hollow dungeon wave runner")
+	local car = myCar()
+	for _ = 1, 30 do
+		if car and car.PrimaryPart then break end
+		task.wait(0.2)
+		car = myCar()
+	end
+	if not (car and car.PrimaryPart) then
+		task.wait(1)
+		return
+	end
+	local pp = car.PrimaryPart
+	local DUNGEON_BIND = "ThawornDungeon" .. generation
+	local axis = Vector3.new(0, 0, -1) -- Forward in dungeon is -Z
+	local side = Vector3.new(1, 0, 0)  -- Lateral is +X
+	local centerTargetX = 2000.0       -- Center lane of dungeon
+	local dungeonSpeed = 80            -- Smooth speed between gates
+
+	local running = true
+	local lastGround = 600.0
+
+	-- Dungeon bumper guard
+	local dGuard = RunService.Heartbeat:Connect(function()
+		if not running or not pp.Parent then return end
+		pcall(function()
+			local curCF = car:GetPivot()
+			local curPos = curCF.Position
+			local look = curCF.LookVector
+
+			-- Sample ground
+			local down = workspace:Raycast(curPos + Vector3.new(0, 5, 0), Vector3.new(0, -25, 0), rayParams)
+			if down then lastGround = down.Position.Y end
+
+			local pen = (lastGround + 1.2) - curPos.Y
+			if pen > 0 then
+				car:PivotTo(curCF + Vector3.new(0, pen + 0.3, 0))
+				local v = pp.AssemblyLinearVelocity
+				pp.AssemblyLinearVelocity = Vector3.new(v.X, math.max(v.Y, 10), v.Z)
+			end
+
+			-- Active Pitch Leveler
+			if look.Y < -0.15 and (curPos.Y - lastGround < 4.0) then
+				local flatLook = Vector3.new(look.X, 0, look.Z).Unit
+				car:PivotTo(CFrame.lookAt(curPos, curPos + flatLook))
+			end
+
+			if CONFIG.vehicleNoclip then
+				applyVehicleNoclip()
+			end
+		end)
+	end)
+
+	RunService:BindToRenderStep(DUNGEON_BIND, Enum.RenderPriority.Last.Value, function()
+		if not pp.Parent then return end
+		local hum = humanoid()
+		if not hum then return end
+
+		local blocked, distToGate = isGateAhead(pp)
+		if blocked then
+			-- GATE CLOSED: Stop car immediately and let weapons shoot!
+			hum:Move(Vector3.zero, false)
+			local curV = pp.AssemblyLinearVelocity
+			pp.AssemblyLinearVelocity = Vector3.new(0, curV.Y, 0)
+			if car:GetAttribute("TopSpeed") ~= 0 then car:SetAttribute("TopSpeed", 0) end
+		else
+			-- GATE OPEN: Accelerate forward along -Z towards next zone!
+			local err = centerTargetX - pp.Position.X -- Lateral error (X)
+			local k = math.clamp(err * 0.15, -1.5, 1.5)
+			local moveDir = (axis + side * k).Unit
+			hum:Move(moveDir, false)
+
+			if car:GetAttribute("TopSpeed") ~= dungeonSpeed then car:SetAttribute("TopSpeed", dungeonSpeed) end
+			if (car:GetAttribute("Accel") or 0) < 55 then car:SetAttribute("Accel", 55) end
+
+			-- Active lateral assist along X
+			if math.abs(err) > 1.5 then
+				local curV = pp.AssemblyLinearVelocity
+				local forwardComp = curV:Dot(axis)
+				pp.AssemblyLinearVelocity = axis * forwardComp + side * math.clamp(err * 3.5, -60, 60) + Vector3.new(0, curV.Y, 0)
+			end
+		end
+	end)
+
+	-- Wait until dungeon finishes or player exits back to Overworld
+	local dungeonStart = os.clock()
+	while alive() and car.Parent do
+		task.wait(0.3)
+		-- Check for Results (RUN OVER)
+		local hd = plr.PlayerGui:FindFirstChild("HollowDungeon")
+		if hd and hd:FindFirstChild("Results") and hd.Results.Visible then
+			note("hollow dungeon complete - claiming rewards")
+			task.wait(0.5)
+			claimDungeonResults()
+			task.wait(1.5)
+			break
+		end
+
+		-- Check if player already left dungeon (teleported back to Overworld Y < 350)
+		if pp.Position.Y < 350 and not isDungeonActive() then
+			note("exited hollow dungeon - returning to overworld")
+			break
+		end
+
+		-- Safety timeout 600s
+		if os.clock() - dungeonStart > 600 then break end
+	end
+
+	running = false
+	pcall(function() dGuard:Disconnect() end)
+	pcall(function() RunService:UnbindFromRenderStep(DUNGEON_BIND) end)
+	task.wait(1)
+end
+
 ------------------------------------------------------------------ anti afk -----
 
 local function applyAntiAfk()
@@ -1788,18 +2131,29 @@ task.spawn(function()
 	refreshCarStats()
 	while alive() do
 		if CONFIG.auto then
-			if CONFIG.autoRoll then pcall(doRolls) end
-			if CONFIG.autoBuild or CONFIG.addWeapons then pcall(doBuild) end
-			if CONFIG.autoSkills then pcall(doSkills) end
-			if CONFIG.autoRun then
-				local ok, err = pcall(doRun)
+			local car = myCar()
+			local pp = car and car.PrimaryPart
+			if isDungeonActive() or (pp and pp.Position.Y > 400) then
+				STATE.phase = "dungeon"
+				local ok, err = pcall(doDungeonRun)
 				if not ok then
-					RunService:UnbindFromRenderStep(BIND)
-					note("run error: " .. tostring(err))
+					note("dungeon error: " .. tostring(err))
 					task.wait(2)
 				end
 			else
-				task.wait(1)
+				if CONFIG.autoRoll then pcall(doRolls) end
+				if CONFIG.autoBuild or CONFIG.addWeapons then pcall(doBuild) end
+				if CONFIG.autoSkills then pcall(doSkills) end
+				if CONFIG.autoRun then
+					local ok, err = pcall(doRun)
+					if not ok then
+						RunService:UnbindFromRenderStep(BIND)
+						note("run error: " .. tostring(err))
+						task.wait(2)
+					end
+				else
+					task.wait(1)
+				end
 			end
 		else
 			STATE.phase = "idle"
@@ -1812,6 +2166,31 @@ task.spawn(function()
 	pcall(function() dropConn:Disconnect() end)
 	pcall(function() idleConn:Disconnect() end)
 	pcall(function() if stageDescConn then stageDescConn:Disconnect() end end)
+end)
+
+-- Hollow Dungeon Event Background Watcher
+task.spawn(function()
+	task.wait(2)
+	while alive() do
+		pcall(function()
+			if CONFIG.auto and CONFIG.autoDungeonJoin then
+				tryJoinDungeon()
+			end
+			if CONFIG.auto and CONFIG.autoDungeonClaim then
+				claimDungeonResults()
+			end
+			if CONFIG.auto and CONFIG.autoEventMilestones then
+				claimEventMilestones()
+			end
+			if CONFIG.auto and CONFIG.autoEventQuests then
+				claimEventQuests()
+			end
+			if CONFIG.auto and CONFIG.autoEventShop and CONFIG.eventShopTarget ~= "None" then
+				buyEventShopTarget()
+			end
+		end)
+		task.wait(1.0)
+	end
 end)
 
 -- Codes and Quests Background Loop
@@ -1889,7 +2268,7 @@ FarmTab:CreateToggle({
 
 FarmTab:CreateSlider({
 	Name = "Car Speed (studs/s)",
-	Range = {40, 150},
+	Range = {40, 160},
 	Increment = 5,
 	Suffix = " studs/s",
 	CurrentValue = CONFIG.speed,
@@ -2042,6 +2421,129 @@ FarmTab:CreateButton({
 	Name = "Drive Once (Manual Run)",
 	Callback = function()
 		task.spawn(doRun, true)
+	end,
+})
+
+-- TAB: Hollow Event
+local EventTab = Window:CreateTab("🎃 Hollow Event", 4483362458)
+EventTab:CreateSection("Hollow Dungeon Automation")
+
+EventTab:CreateToggle({
+	Name = "Auto Join Dungeon (เข้าดันเจี้ยนอัตโนมัติเมื่อเปิด)",
+	CurrentValue = CONFIG.autoDungeonJoin,
+	Flag = "AutoDungeonJoin",
+	Callback = function(val)
+		CONFIG.autoDungeonJoin = val
+	end,
+})
+
+EventTab:CreateToggle({
+	Name = "Auto Wave Runner (Dynamic Gate Sensor เคลียร์เวฟ)",
+	CurrentValue = CONFIG.autoDungeonRun,
+	Flag = "AutoDungeonRun",
+	Callback = function(val)
+		CONFIG.autoDungeonRun = val
+	end,
+})
+
+EventTab:CreateToggle({
+	Name = "Auto Claim Rewards (กดรับรางวัล CLAIM อัตโนมัติ)",
+	CurrentValue = CONFIG.autoDungeonClaim,
+	Flag = "AutoDungeonClaim",
+	Callback = function(val)
+		CONFIG.autoDungeonClaim = val
+	end,
+})
+
+EventTab:CreateButton({
+	Name = "Enter Hollow Dungeon Now (กดเข้าดันเจี้ยนทันที)",
+	Callback = function()
+		local joined = tryJoinDungeon()
+		Rayfield:Notify({
+			Title = "thawornHuB",
+			Content = joined and "ส่งคำสั่งเข้าดันเจี้ยนเรียบร้อย" or "ปุ่มดันเจี้ยนยังไม่พร้อมใช้งาน",
+			Duration = 3,
+			Image = 4483362458,
+		})
+	end,
+})
+
+EventTab:CreateSection("Event Milestones & Quests")
+
+EventTab:CreateToggle({
+	Name = "Auto Claim Milestones (รับของรางวัล Zone 2-50)",
+	CurrentValue = CONFIG.autoEventMilestones,
+	Flag = "AutoEventMilestones",
+	Callback = function(val)
+		CONFIG.autoEventMilestones = val
+	end,
+})
+
+EventTab:CreateToggle({
+	Name = "Auto Claim Quests (รับรางวัลเควสต์กิจกรรม)",
+	CurrentValue = CONFIG.autoEventQuests,
+	Flag = "AutoEventQuests",
+	Callback = function(val)
+		CONFIG.autoEventQuests = val
+	end,
+})
+
+EventTab:CreateButton({
+	Name = "Claim All Event Rewards Now (กดรับรางวัลทั้งหมดทันที)",
+	Callback = function()
+		claimEventMilestones()
+		claimEventQuests()
+		claimDungeonResults()
+		Rayfield:Notify({
+			Title = "thawornHuB",
+			Content = "กดรับรางวัลกิจกรรมทั้งหมดเรียบร้อย",
+			Duration = 3,
+			Image = 4483362458,
+		})
+	end,
+})
+
+EventTab:CreateSection("Event Shop Automation")
+
+EventTab:CreateToggle({
+	Name = "Auto Buy Shop (ซื้อไอเทมอัตโนมัติเมื่อเหรียญพอ)",
+	CurrentValue = CONFIG.autoEventShop,
+	Flag = "AutoEventShop",
+	Callback = function(val)
+		CONFIG.autoEventShop = val
+	end,
+})
+
+EventTab:CreateDropdown({
+	Name = "Target Item to Buy (เลือกไอเทมที่จะซื้อ)",
+	Options = {
+		"None",
+		"Hollow Blaster (15.0K)",
+		"Crypt Engine",
+		"Phantom Turbo",
+		"Bone Repeater",
+		"Spectral Wheel",
+		"Soul Lantern Fuel",
+		"Graveyard Wheel",
+		"Bone Ram",
+	},
+	CurrentOption = { CONFIG.eventShopTarget },
+	Flag = "EventShopTarget",
+	Callback = function(opt)
+		CONFIG.eventShopTarget = type(opt) == "table" and opt[1] or opt
+	end,
+})
+
+EventTab:CreateButton({
+	Name = "Buy Target Item Now (กดซื้อไอเทมเป้าหมายทันที)",
+	Callback = function()
+		buyEventShopTarget()
+		Rayfield:Notify({
+			Title = "thawornHuB",
+			Content = "ส่งคำขอซื้อไอเทมเป้าหมายเรียบร้อย",
+			Duration = 3,
+			Image = 4483362458,
+		})
 	end,
 })
 
