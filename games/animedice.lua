@@ -49,6 +49,12 @@ local CONFIG = {
 	sellRare       = false,
 	sellEpic       = false,
 	sellLegendary  = false,
+	sellMythic     = false,
+	sellDivine     = false,
+	sellExotic     = false,
+	sellCelestial  = false,
+	sellSecret     = false,
+	sellHeavenly   = false,
 
 	-- Tower & Combat (General)
 	autoTower        = false,
@@ -84,6 +90,9 @@ local CONFIG = {
 	noclip           = false,
 	antiAfk          = true,
 	potatoGraphics   = false,
+
+	-- Telemetry & Monitor
+	showHud          = true,
 }
 
 local STATE = {
@@ -228,6 +237,19 @@ task.spawn(function()
 				if CONFIG.sellRare then fire(REMOTES.Sell, "Rare") end
 				if CONFIG.sellEpic then fire(REMOTES.Sell, "Epic") end
 				if CONFIG.sellLegendary then fire(REMOTES.Sell, "Legendary") end
+				if CONFIG.sellMythic then
+					fire(REMOTES.Sell, "Mythic")
+					fire(REMOTES.Sell, "Mythical")
+				end
+				if CONFIG.sellDivine then fire(REMOTES.Sell, "Divine") end
+				if CONFIG.sellExotic then fire(REMOTES.Sell, "Exotic") end
+				if CONFIG.sellCelestial then fire(REMOTES.Sell, "Celestial") end
+				if CONFIG.sellSecret then
+					fire(REMOTES.Sell, "Secret")
+					fire(REMOTES.Sell, "Secret I")
+					fire(REMOTES.Sell, "Secret II")
+				end
+				if CONFIG.sellHeavenly then fire(REMOTES.Sell, "Heavenly") end
 			end)
 		end
 		task.wait(1.5)
@@ -561,6 +583,173 @@ task.spawn(function()
 	end
 end)
 
+-- ==================== Telemetry & Live Monitor System ====================
+local function formatNumber(n)
+	local str = tostring(math.floor(n or 0))
+	local formatted = str:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+	if formatted:sub(1, 1) == "," then formatted = formatted:sub(2) end
+	return formatted
+end
+
+local function getRealRollsCount()
+	local ls = plr:FindFirstChild("leaderstats")
+	if ls then
+		for _, name in ipairs({ "Rolls", "Roll", "TotalRolls", "Spins", "RollCount" }) do
+			local val = ls:FindFirstChild(name)
+			if val and (val:IsA("IntValue") or val:IsA("NumberValue")) then
+				return val.Value
+			end
+		end
+	end
+
+	for _, attr in ipairs({ "Rolls", "TotalRolls", "RollCount", "Spins" }) do
+		local val = plr:GetAttribute(attr)
+		if type(val) == "number" then return val end
+	end
+
+	local pgui = plr:FindFirstChild("PlayerGui")
+	if pgui then
+		for _, g in ipairs(pgui:GetDescendants()) do
+			if (g:IsA("TextLabel") or g:IsA("TextButton")) and g.Visible then
+				local m = g.Text:match("[Rr]olls?%s*[:#]?%s*([%d,]+)")
+				if m then
+					local num = tonumber((m:gsub(",", "")))
+					if num and num > STATE.rollsCount then return num end
+				end
+			end
+		end
+	end
+
+	return STATE.rollsCount
+end
+
+local function getCurrentDungeonName()
+	if isInTower() then
+		if STATE.loopCurrentTower and STATE.loopCurrentTower ~= "None" then
+			return STATE.loopCurrentTower
+		end
+
+		local pgui = plr:FindFirstChild("PlayerGui")
+		if pgui then
+			for _, v in ipairs(pgui:GetDescendants()) do
+				if (v:IsA("TextLabel") or v:IsA("TextButton")) and v.Visible then
+					local txt = v.Text:lower()
+					for _, t in ipairs(TOWER_DEFINITIONS) do
+						if txt:find(t.id:lower()) or txt:find(t.name:lower()) then
+							return t.name
+						end
+					end
+					if txt:find("infinity") then
+						return "Infinity Tower"
+					end
+				end
+			end
+		end
+
+		return "กำลังเล่นหอคอย (In Tower)"
+	end
+
+	return "อยู่ใน Lobby (ยังไม่ได้เข้าดันเจี้ยน)"
+end
+
+local function getSafeGuiParent()
+	local success, h = pcall(function() return gethui() end)
+	if success and h then return h end
+	local success2, c = pcall(function() return game:GetService("CoreGui") end)
+	if success2 and c then return c end
+	return plr:WaitForChild("PlayerGui")
+end
+
+local function createStatusHUD()
+	local parent = getSafeGuiParent()
+	local old = parent:FindFirstChild("ThawornStatusHUD")
+	if old then old:Destroy() end
+
+	local hud = Instance.new("ScreenGui")
+	hud.Name = "ThawornStatusHUD"
+	hud.ResetOnSpawn = false
+	pcall(function() hud.Parent = parent end)
+	if not hud.Parent then
+		hud.Parent = plr:FindFirstChild("PlayerGui")
+	end
+
+	local frame = Instance.new("Frame")
+	frame.Name = "MainFrame"
+	frame.Size = UDim2.new(0, 250, 0, 92)
+	frame.Position = UDim2.new(0, 16, 0, 55)
+	frame.BackgroundColor3 = Color3.fromRGB(24, 18, 36)
+	frame.BackgroundTransparency = 0.12
+	frame.BorderSizePixel = 0
+	frame.Active = true
+	frame.Draggable = true
+	frame.Parent = hud
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = frame
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(160, 90, 240)
+	stroke.Thickness = 1.2
+	stroke.Parent = frame
+
+	local title = Instance.new("TextLabel")
+	title.Name = "Title"
+	title.Size = UDim2.new(1, -12, 0, 20)
+	title.Position = UDim2.new(0, 8, 0, 4)
+	title.BackgroundTransparency = 1
+	title.Text = "⚡ thawornHuB • Live Monitor"
+	title.TextColor3 = Color3.fromRGB(210, 160, 255)
+	title.TextSize = 12
+	title.Font = Enum.Font.GothamBold
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = frame
+
+	local rollsLabel = Instance.new("TextLabel")
+	rollsLabel.Name = "RollsLabel"
+	rollsLabel.Size = UDim2.new(1, -12, 0, 20)
+	rollsLabel.Position = UDim2.new(0, 8, 0, 24)
+	rollsLabel.BackgroundTransparency = 1
+	rollsLabel.Text = "🎲 สุ่มลูกเต๋า: 0 ครั้ง"
+	rollsLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+	rollsLabel.TextSize = 12
+	rollsLabel.Font = Enum.Font.GothamMedium
+	rollsLabel.TextXAlignment = Enum.TextXAlignment.Left
+	rollsLabel.Parent = frame
+
+	local dungeonLabel = Instance.new("TextLabel")
+	dungeonLabel.Name = "DungeonLabel"
+	dungeonLabel.Size = UDim2.new(1, -12, 0, 20)
+	dungeonLabel.Position = UDim2.new(0, 8, 0, 44)
+	dungeonLabel.BackgroundTransparency = 1
+	dungeonLabel.Text = "🏰 ดันเจี้ยน: อยู่ใน Lobby"
+	dungeonLabel.TextColor3 = Color3.fromRGB(130, 245, 190)
+	dungeonLabel.TextSize = 12
+	dungeonLabel.Font = Enum.Font.GothamMedium
+	dungeonLabel.TextXAlignment = Enum.TextXAlignment.Left
+	dungeonLabel.Parent = frame
+
+	local statusLabel = Instance.new("TextLabel")
+	statusLabel.Name = "StatusLabel"
+	statusLabel.Size = UDim2.new(1, -12, 0, 20)
+	statusLabel.Position = UDim2.new(0, 8, 0, 64)
+	statusLabel.BackgroundTransparency = 1
+	statusLabel.Text = "⏱️ สถานะ: พร้อมทำงาน"
+	statusLabel.TextColor3 = Color3.fromRGB(215, 215, 215)
+	statusLabel.TextSize = 11
+	statusLabel.Font = Enum.Font.Gotham
+	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	statusLabel.Parent = frame
+
+	return {
+		Gui = hud,
+		Frame = frame,
+		Rolls = rollsLabel,
+		Dungeon = dungeonLabel,
+		Status = statusLabel,
+	}
+end
+
 -- ==================== ThawornUI Interface Engine ====================
 local ThawornUI
 local uiOk, _ = pcall(function()
@@ -584,8 +773,33 @@ local Window = ThawornUI:CreateWindow({
 	ToggleKey = Enum.KeyCode.RightControl,
 })
 
+-- Initialize Floating Monitor HUD
+local HUD = createStatusHUD()
+if not CONFIG.showHud and HUD and HUD.Frame then
+	HUD.Frame.Visible = false
+end
+
 -- ==================== TAB 1: Roll & Dices ====================
 local RollTab = Window:CreateTab("Roll & Dices", 4483362458)
+RollTab:CreateSection("🎲 Live Roll Telemetry (สถิติการสุ่มสด)")
+
+local RollStatsPara = RollTab:CreateParagraph({
+	Title = "🎲 สถิติการสุ่มลูกเต๋า (Dice Roll Status)",
+	Content = "สุ่มไปแล้ว: 0 ครั้ง | ความเร็ว: 0.05s | คุณสมบัติ: None",
+})
+
+RollTab:CreateToggle({
+	Name = "Show Floating Status HUD (แสดงจอสถานะลอยมุมจอ)",
+	CurrentValue = CONFIG.showHud,
+	Flag = "ShowHud",
+	Callback = function(val)
+		CONFIG.showHud = val
+		if HUD and HUD.Frame then
+			HUD.Frame.Visible = val
+		end
+	end,
+})
+
 RollTab:CreateSection("Auto Rolling")
 
 RollTab:CreateToggle({
@@ -689,34 +903,81 @@ InvTab:CreateToggle({
 	Callback = function(val) CONFIG.autoGrade = val end,
 })
 
-InvTab:CreateSection("Auto Sell Filters (ขายตัวซ้ำ/ขยะ)")
+InvTab:CreateSection("Auto Sell Filters (ขายตัวตามระดับความหายาก)")
 
 InvTab:CreateToggle({
-	Name = "Auto Sell Common (ขายระดับ Common)",
+	Name = "1. Auto Sell Common (ขายระดับ Common)",
 	CurrentValue = CONFIG.sellCommon,
 	Flag = "SellCommon",
 	Callback = function(val) CONFIG.sellCommon = val end,
 })
 
 InvTab:CreateToggle({
-	Name = "Auto Sell Rare (ขายระดับ Rare)",
+	Name = "2. Auto Sell Rare (ขายระดับ Rare)",
 	CurrentValue = CONFIG.sellRare,
 	Flag = "SellRare",
 	Callback = function(val) CONFIG.sellRare = val end,
 })
 
 InvTab:CreateToggle({
-	Name = "Auto Sell Epic (ขายระดับ Epic)",
+	Name = "3. Auto Sell Epic (ขายระดับ Epic)",
 	CurrentValue = CONFIG.sellEpic,
 	Flag = "SellEpic",
 	Callback = function(val) CONFIG.sellEpic = val end,
 })
 
 InvTab:CreateToggle({
-	Name = "Auto Sell Legendary (ขายระดับ Legendary)",
+	Name = "4. Auto Sell Legendary (ขายระดับ Legendary)",
 	CurrentValue = CONFIG.sellLegendary,
 	Flag = "SellLegendary",
 	Callback = function(val) CONFIG.sellLegendary = val end,
+})
+
+InvTab:CreateToggle({
+	Name = "5. Auto Sell Mythic / Mythical (ขายระดับ Mythic)",
+	CurrentValue = CONFIG.sellMythic,
+	Flag = "SellMythic",
+	Callback = function(val) CONFIG.sellMythic = val end,
+})
+
+InvTab:CreateToggle({
+	Name = "6. Auto Sell Divine (ขายระดับ Divine)",
+	CurrentValue = CONFIG.sellDivine,
+	Flag = "SellDivine",
+	Callback = function(val) CONFIG.sellDivine = val end,
+})
+
+InvTab:CreateToggle({
+	Name = "7. Auto Sell Exotic (ขายระดับ Exotic)",
+	CurrentValue = CONFIG.sellExotic,
+	Flag = "SellExotic",
+	Callback = function(val) CONFIG.sellExotic = val end,
+})
+
+InvTab:CreateToggle({
+	Name = "8. Auto Sell Celestial (ขายระดับ Celestial)",
+	CurrentValue = CONFIG.sellCelestial,
+	Flag = "SellCelestial",
+	Callback = function(val) CONFIG.sellCelestial = val end,
+})
+
+InvTab:CreateToggle({
+	Name = "9. Auto Sell Secret [⚠️ ความลับ] (ขาย Secret)",
+	CurrentValue = CONFIG.sellSecret,
+	Flag = "SellSecret",
+	Callback = function(val) CONFIG.sellSecret = val end,
+})
+
+InvTab:CreateToggle({
+	Name = "10. Auto Sell Heavenly [⚠️ สวรรค์สูงสุด] (ขาย Heavenly)",
+	CurrentValue = CONFIG.sellHeavenly,
+	Flag = "SellHeavenly",
+	Callback = function(val) CONFIG.sellHeavenly = val end,
+})
+
+InvTab:CreateParagraph({
+	Title = "🛡️ Unit Protection Note (คำเตือนการขาย)",
+	Content = "ระดับ Secret และ Heavenly เป็นระดับหายากสูงสุด ค่าเริ่มต้นจะปิดไว้เสมอ หากเปิดใช้งาน ตัวละครระดับดังกล่าวจะถูกขายทันทีที่ระบบทำงาน",
 })
 
 -- ==================== TAB 4: Tower & Combat ====================
@@ -858,24 +1119,63 @@ TowerTab:CreateToggle({
 	Callback = function(val) CONFIG.claimChests = val end,
 })
 
--- Live Loop Status Update Loop
+-- Master Live Telemetry & HUD Update Loop
 task.spawn(function()
 	while alive() do
-		if LoopStatusPara and LoopStatusPara.Set then
-			pcall(function()
+		pcall(function()
+			local rolls = getRealRollsCount()
+			local dungeon = getCurrentDungeonName()
+			local inTowerNow = isInTower()
+			local floor = readTowerFloor() or STATE.loopFloor
+			local status = STATE.loopStatus
+
+			if not inTowerNow and not CONFIG.autoLoopTowers then
+				if CONFIG.autoRoll then
+					status = "กำลังสุ่มลูกเต๋าความเร็วสูง"
+				else
+					status = "พร้อมทำงาน / ว่างงาน"
+				end
+			end
+
+			-- 1. Update On-Screen Draggable HUD
+			if HUD and HUD.Frame and HUD.Frame.Visible then
+				HUD.Rolls.Text = string.format("🎲 สุ่มลูกเต๋า: %s ครั้ง", formatNumber(rolls))
+				if inTowerNow and floor and floor > 0 then
+					HUD.Dungeon.Text = string.format("🏰 ดันเจี้ยน: %s (ชั้น %d)", dungeon, floor)
+				else
+					HUD.Dungeon.Text = string.format("🏰 ดันเจี้ยน: %s", dungeon)
+				end
+				HUD.Status.Text = string.format("⏱️ สถานะ: %s", status)
+			end
+
+			-- 2. Update RollTab Paragraph
+			if RollStatsPara and RollStatsPara.Set then
+				RollStatsPara:Set({
+					Title = "🎲 สถิติการสุ่มลูกเต๋า (Live Roll Telemetry)",
+					Content = string.format("สุ่มไปแล้ว: %s ครั้ง\nความเร็วสุ่ม: %.3fs\nคุณสมบัติล่าสุด: %s\nสถานะการสุ่ม: %s",
+						formatNumber(rolls),
+						CONFIG.rollSpeed,
+						STATE.currentTrait or "None",
+						CONFIG.autoRoll and "กำลังสุ่มต่อเนื่อง" or "หยุดชั่วคราว"
+					)
+				})
+			end
+
+			-- 3. Update TowerTab Paragraph
+			if LoopStatusPara and LoopStatusPara.Set then
 				LoopStatusPara:Set({
-					Title = "Tower Loop Status (สถานะการวนหอคอย)",
-					Content = string.format("สถานะ: %s\nหอคอย: %s | ชั้น: %d/%d\nเคลียร์แล้ว: %d รอบ (Infinity Tower: ปิดกั้นถาวร)",
-						STATE.loopStatus,
-						STATE.loopCurrentTower,
-						STATE.loopFloor,
+					Title = "🏰 สถานะดันเจี้ยน & หอคอย (Live Dungeon Status)",
+					Content = string.format("ดันเจี้ยนที่กำลังเล่น: %s\nชั้นปัจจุบัน: %d / %d\nสถานะ: %s\nเคลียร์แล้ว: %d รอบ (Infinity Tower: ปิดกั้นถาวร)",
+						dungeon,
+						floor or 0,
 						CONFIG.loopFloorLimit,
+						status,
 						STATE.loopClearedCount
 					)
 				})
-			end)
-		end
-		task.wait(1.0)
+			end
+		end)
+		task.wait(0.7)
 	end
 end)
 
