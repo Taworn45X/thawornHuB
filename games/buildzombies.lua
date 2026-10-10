@@ -1155,7 +1155,7 @@ local function doRun(manual)
 	local side = Vector3.new(-axis.Z, 0, axis.X)
 	local origin = car:GetAttribute("RunOrigin") or pp.Position
 
-	-- ==================== 1. Clear Spawn Bubble ====================
+	-- ==================== 1. Clear Spawn Bubble & Initial Lift ====================
 	-- Clear all obstacles and plot props around spawn bubble (70 studs) so car never clips plot fences or roll stands
 	if CONFIG.ghostObstacles then
 		pcall(function()
@@ -1170,8 +1170,14 @@ local function doRun(manual)
 		end)
 	end
 
-	-- ==================== 2. Launch Phase: Drive Forward Out of Plot FIRST ====================
-	-- Fix Bug 1: Wait for car to drive forward out of plot before applying road-centering or lateral steering
+	-- Initial Unstuck Lift on Spawn: Lift car slightly (+4.5 studs) off plot floor so tires never catch on plot lip
+	pcall(function()
+		pp.CFrame = pp.CFrame + Vector3.new(0, 4.5, 0)
+	end)
+	task.wait(0.05)
+
+	-- ==================== 2. Launch Phase: Drive Straight Forward Out of Plot FIRST ====================
+	-- Drive straight forward along axis out of plot and past the Hollow Dungeon Event booth (at least 75 studs)
 	local hum = humanoid()
 	local serverTop = car:GetAttribute("TopSpeed") or 0
 	local spd = targetSpeed(serverTop)
@@ -1182,8 +1188,16 @@ local function doRun(manual)
 
 	local launchStart = os.clock()
 	local launchOrigin = pp.Position
-	while alive() and car.Parent and os.clock() - launchStart < 2.5 do
+	local launchStallTicks = 0
+	local lastLaunchPos = pp.Position
+
+	while alive() and car.Parent and os.clock() - launchStart < 3.0 do
 		if hum then hum:Move(axis, false) end
+
+		-- Active straight propulsion out of the plot (zero lateral drift!)
+		local curVel = pp.AssemblyLinearVelocity
+		local forwardSpeed = math.max(math.abs(curVel:Dot(axis)), 65)
+		pp.AssemblyLinearVelocity = axis * forwardSpeed + Vector3.new(0, curVel.Y, 0)
 
 		if CONFIG.ghostObstacles then
 			local launchCenter = pp.Position + axis * 25 + Vector3.new(0, 3, 0)
@@ -1194,11 +1208,29 @@ local function doRun(manual)
 		end
 
 		local forwardDist = (pp.Position - launchOrigin):Dot(axis)
-		local valDist = car:GetAttribute("ValidatedDistance") or 0
-		if forwardDist >= 35 or valDist > 0 then
+		local deltaLaunch = (pp.Position - lastLaunchPos):Dot(axis)
+		lastLaunchPos = pp.Position
+
+		-- If blocked at the plot/booth lip during launch (>0.3s stall): Super Hop Over Obstacle!
+		if deltaLaunch < 0.2 then
+			launchStallTicks = launchStallTicks + 1
+			if launchStallTicks >= 6 then
+				pcall(function()
+					-- Lift high (+14 studs) and leap forward (+35 studs) over event props/fences!
+					pp.CFrame = pp.CFrame + Vector3.new(0, 14, 0) + axis * 35
+					pp.AssemblyLinearVelocity = axis * 70 + Vector3.new(0, 25, 0)
+				end)
+				launchStallTicks = 0
+			end
+		else
+			launchStallTicks = 0
+		end
+
+		-- Once cleared past plot and Hollow Dungeon booth (>= 75 studs forward): proceed to road!
+		if forwardDist >= 75 then
 			break
 		end
-		task.wait(0.08)
+		task.wait(0.05)
 	end
 
 	-- ==================== 3. Road Centering (After Reaching Road) ====================
@@ -1206,11 +1238,19 @@ local function doRun(manual)
 	local centerZ = rawOrigin and rawOrigin.Z or pp.Position.Z
 	if CONFIG.centerOnStart then
 		local detectedCenterZ = getRoadCenterZ()
-		if detectedCenterZ and math.abs(detectedCenterZ - pp.Position.Z) < 80 then
+		if detectedCenterZ and math.abs(detectedCenterZ - pp.Position.Z) < 100 then
 			centerZ = detectedCenterZ
 		elseif rawOrigin then
 			centerZ = rawOrigin.Z
 		end
+
+		-- Once safely on the open road: gently align to road center
+		pcall(function()
+			local curCF = car:GetPivot()
+			local targetPos = Vector3.new(curCF.Position.X, curCF.Position.Y + 4.5, centerZ)
+			car:PivotTo(CFrame.lookAt(targetPos, targetPos + axis))
+			pp.AssemblyLinearVelocity = axis * 60 + Vector3.new(0, 5, 0)
+		end)
 	end
 	origin = Vector3.new(pp.Position.X, pp.Position.Y, centerZ)
 
@@ -1301,17 +1341,24 @@ local function doRun(manual)
 		local currentTargetLat = CONFIG.laneOffset or targetLat or -22
 		local err = currentTargetLat - rel:Dot(side)
 
-		-- Responsive Proportional Steering (Scale smoothly up to +/- 1.8 lateral ratio)
-		local k = math.clamp(err * 0.08, -1.8, 1.8)
-		local moveDir = (axis + side * k).Unit
-		hum:Move(moveDir, false)
+		-- Plot/Booth Exit Clearance Guard:
+		-- If forward distance from launch is still < 75 studs, ONLY drive forward! Never shove car into event booth!
+		local launchCleared = (pp.Position - launchOrigin):Dot(axis) >= 75
+		if not launchCleared then
+			hum:Move(axis, false)
+		else
+			-- Responsive Proportional Steering (Scale smoothly up to +/- 1.8 lateral ratio)
+			local k = math.clamp(err * 0.08, -1.8, 1.8)
+			local moveDir = (axis + side * k).Unit
+			hum:Move(moveDir, false)
 
-		-- Active Lateral Assist: When user sets negative lane offset (e.g. -22 to -50),
-		-- physically slide the car into the desired lane so it doesn't get locked by inertia!
-		if math.abs(err) > 3 then
-			local curVel = pp.AssemblyLinearVelocity
-			local latForce = math.clamp(err * 3.0, -45, 45)
-			pp.AssemblyLinearVelocity = Vector3.new(curVel.X, curVel.Y, latForce)
+			-- Active Lateral Assist: physically slide the car into the desired lane
+			if math.abs(err) > 3 then
+				local curVel = pp.AssemblyLinearVelocity
+				local forwardComp = curVel:Dot(axis)
+				local latForce = math.clamp(err * 3.0, -45, 45)
+				pp.AssemblyLinearVelocity = axis * forwardComp + side * latForce + Vector3.new(0, curVel.Y, 0)
+			end
 		end
 
 		-- Supercharged Hop Unstuck Engine:
@@ -1693,18 +1740,30 @@ FarmTab:CreateButton({
 	Callback = function()
 		local car = myCar()
 		if car and car.PrimaryPart then
+			local pp = car.PrimaryPart
 			local centerZ = getRoadCenterZ()
 			local axis = car:GetAttribute("RunAxis") or Vector3.new(1, 0, 0)
 			axis = Vector3.new(axis.X, 0, axis.Z)
 			axis = axis.Magnitude > 0 and axis.Unit or Vector3.new(1, 0, 0)
 			local curCF = car:GetPivot()
-			local liftPos = Vector3.new(curCF.Position.X, curCF.Position.Y + 3.5, centerZ)
+
+			-- Detect if car is currently at plot / near spawn:
+			local rawOrigin = car:GetAttribute("RunOrigin")
+			local distFromOrigin = rawOrigin and (pp.Position - rawOrigin):Dot(axis) or 0
+			local isAtPlot = distFromOrigin < 75 or (car:GetAttribute("ValidatedDistance") or 0) == 0
+
+			-- If at plot: lift extra high (+18 studs) and push forward (+55 studs) over event booth directly onto road!
+			local liftHeight = isAtPlot and 18.0 or 4.5
+			local forwardNudge = isAtPlot and (axis * 55) or Vector3.new(0, 0, 0)
+			local targetPos = Vector3.new(curCF.Position.X, curCF.Position.Y + liftHeight, centerZ) + forwardNudge
+
 			pcall(function()
-				car:PivotTo(CFrame.lookAt(liftPos, liftPos + axis))
+				car:PivotTo(CFrame.lookAt(targetPos, targetPos + axis))
+				pp.AssemblyLinearVelocity = axis * 55 + Vector3.new(0, 5, 0)
 			end)
 			Rayfield:Notify({
 				Title = "thawornHuB",
-				Content = string.format("ยกรถไปตรงกลางเรียบร้อย (Z: %.1f)", centerZ),
+				Content = string.format("ยกรถลอยข้ามไปตรงกลางเรียบร้อย (Z: %.1f%s)", centerZ, isAtPlot and " | ข้ามซุ้มกิจกรรม" or ""),
 				Duration = 3,
 				Image = 4483362458,
 			})
