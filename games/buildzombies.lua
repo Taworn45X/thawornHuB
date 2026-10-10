@@ -976,6 +976,16 @@ local function isObstacle(p, groundY)
 		return false
 	end
 
+	-- Hollow Dungeon Portal Immunity: Keep portal visible and solid for trigger, but ghost posts
+	if p:FindFirstAncestor("HollowPortals") then
+		pcall(function()
+			if p.Name ~= "Trigger" and p.CanCollide then
+				p.CanCollide = false
+			end
+		end)
+		return false
+	end
+
 	-- 2. Explicit obstacle hazard check (Rocks, Barricades, Cranes, Construction Props, Pond)
 	if isExplicitObstacle(p) then
 		return true
@@ -992,12 +1002,12 @@ local function ghostPart(p)
 	if not p or not p:IsA("BasePart") then return end
 	if not p.Parent then return end
 
-	-- Fail-safe: NEVER ghost RoadGround, Geometry, Batch_ or driving slabs!
+	-- Fail-safe: NEVER ghost RoadGround, Geometry, Batch_ or HollowPortals!
 	local pn = p.Name:lower()
 	if pn:find("roadground") or pn:find("batch_") or pn:find("geometry") then
 		return
 	end
-	if p:FindFirstAncestor("Geometry") or p:FindFirstAncestor("RoadGround") then
+	if p:FindFirstAncestor("Geometry") or p:FindFirstAncestor("RoadGround") or p:FindFirstAncestor("HollowPortals") then
 		return
 	end
 
@@ -1292,6 +1302,48 @@ local function getRoadCenterZ()
 		end
 	end
 	return 0, false
+end
+
+local function findHollowPortal()
+	local hp = workspace:FindFirstChild("HollowPortals")
+	if hp then
+		for _, portal in ipairs(hp:GetChildren()) do
+			if portal:IsA("Model") or portal:IsA("BasePart") then
+				local trigger = portal:FindFirstChild("Trigger")
+				if trigger and trigger:IsA("BasePart") then
+					return trigger.Position, trigger, portal
+				end
+				local pane = portal:FindFirstChild("Pane")
+				if pane and pane:IsA("BasePart") then
+					return pane.Position, pane, portal
+				end
+				local root = portal:FindFirstChild("Root")
+				if root and root:IsA("BasePart") then
+					return root.Position, root, portal
+				end
+				local pcf = portal:GetPivot()
+				if pcf then
+					return pcf.Position, nil, portal
+				end
+			end
+		end
+	end
+
+	for _, obj in ipairs(workspace:GetChildren()) do
+		local nl = obj.Name:lower()
+		if nl:find("portal") or nl:find("hollow") then
+			local tr = obj:FindFirstChild("Trigger")
+			if tr and tr:IsA("BasePart") then
+				return tr.Position, tr, obj
+			end
+			local pcf = obj:IsA("Model") and obj:GetPivot() or (obj:IsA("BasePart") and obj.CFrame)
+			if pcf then
+				return pcf.Position, nil, obj
+			end
+		end
+	end
+
+	return nil, nil, nil
 end
 
 local function doRun(manual)
@@ -1594,18 +1646,66 @@ local function doRun(manual)
 		if not launchCleared then
 			hum:Move(axis, false)
 		else
-			-- Responsive Proportional Steering (Scale smoothly up to +/- 1.8 lateral ratio)
-			-- Responsive Proportional Steering (Scale smoothly up to +/- 2.5 lateral ratio)
-			local k = math.clamp(err * 0.12, -2.5, 2.5)
-			local moveDir = (axis + side * k).Unit
-			hum:Move(moveDir, false)
+			-- Active Hollow Dungeon Portal Seeker
+			local portalPos, portalTrigger, portalModel = nil, nil, nil
+			if CONFIG.auto and CONFIG.autoDungeonJoin then
+				portalPos, portalTrigger, portalModel = findHollowPortal()
+			end
 
-			-- Active Lateral Assist: physically slide the car into the desired lane
-			if math.abs(err) > 2 then
-				local curVel = pp.AssemblyLinearVelocity
-				local forwardComp = curVel:Dot(axis)
-				local latForce = math.clamp(err * 4.5, -95, 95)
-				pp.AssemblyLinearVelocity = axis * forwardComp + side * latForce + Vector3.new(0, curVel.Y, 0)
+			local isSeekingPortal = false
+			if portalPos then
+				local distAhead = (portalPos - pp.Position):Dot(axis)
+				local distTotal = (portalPos - pp.Position).Magnitude
+				if distAhead > -25 and distAhead < 500 then
+					isSeekingPortal = true
+					local portalLat = (portalPos - origin):Dot(side)
+					local pErr = portalLat - rel:Dot(side)
+
+					-- Slow down slightly on final approach (within 120 studs) for perfect entry
+					if distAhead > 0 and distAhead < 120 then
+						if car:GetAttribute("TopSpeed") > 75 then car:SetAttribute("TopSpeed", 75) end
+					end
+
+					-- Proportional steering towards portal center
+					local k = math.clamp(pErr * 0.18, -2.5, 2.5)
+					local moveDir = (axis + side * k).Unit
+					hum:Move(moveDir, false)
+
+					-- Active Lateral Assist: physically slide car directly into portal opening
+					local curVel = pp.AssemblyLinearVelocity
+					local forwardComp = curVel:Dot(axis)
+					local latForce = math.clamp(pErr * 5.5, -95, 95)
+					pp.AssemblyLinearVelocity = axis * forwardComp + side * latForce + Vector3.new(0, curVel.Y, 0)
+
+					-- Trigger TouchInterest when in close proximity (< 45 studs)
+					if distTotal < 45 and portalTrigger then
+						pcall(function()
+							if firetouchinterest then
+								firetouchinterest(pp, portalTrigger, 0)
+								firetouchinterest(pp, portalTrigger, 1)
+								if plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
+									firetouchinterest(plr.Character.HumanoidRootPart, portalTrigger, 0)
+									firetouchinterest(plr.Character.HumanoidRootPart, portalTrigger, 1)
+								end
+							end
+						end)
+					end
+				end
+			end
+
+			if not isSeekingPortal then
+				-- Responsive Proportional Steering (Scale smoothly up to +/- 2.5 lateral ratio)
+				local k = math.clamp(err * 0.12, -2.5, 2.5)
+				local moveDir = (axis + side * k).Unit
+				hum:Move(moveDir, false)
+
+				-- Active Lateral Assist: physically slide the car into the desired lane
+				if math.abs(err) > 2 then
+					local curVel = pp.AssemblyLinearVelocity
+					local forwardComp = curVel:Dot(axis)
+					local latForce = math.clamp(err * 4.5, -95, 95)
+					pp.AssemblyLinearVelocity = axis * forwardComp + side * latForce + Vector3.new(0, curVel.Y, 0)
+				end
 			end
 		end
 
