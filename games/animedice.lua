@@ -50,36 +50,52 @@ local CONFIG = {
 	sellEpic       = false,
 	sellLegendary  = false,
 
-	-- Tower & Combat
-	autoTower      = false,
-	autoNextFloor  = true,
-	autoAttack     = false,
-	killAura       = false,
-	claimChests    = true,
+	-- Tower & Combat (General)
+	autoTower        = false,
+	autoNextFloor    = true,
+	autoAttack       = false,
+	killAura         = false,
+	claimChests      = true,
+
+	-- Dedicated Auto Tower Loop (Non-Infinity Rotation)
+	autoLoopTowers   = false,
+	loopFloorLimit   = 100,
+	loopTimeout      = 180,
+	loopDragon       = true,
+	loopCursed       = true,
+	loopPirate       = true,
+	loopLeaf         = true,
+	loopSlayer       = true,
+	loopAutoAttack   = true,
+	loopAutoChest    = true,
 
 	-- Farm & Rewards
-	autoCollect    = false,
-	magnetRange    = 120,
-	autoRebirth    = false,
-	autoQuests     = false,
-	autoDaily      = false,
-	autoPlaytime   = false,
+	autoCollect      = false,
+	magnetRange      = 120,
+	autoRebirth      = false,
+	autoQuests       = false,
+	autoDaily        = false,
+	autoPlaytime     = false,
 
 	-- Player & Misc
-	walkSpeed      = 16,
-	jumpPower      = 50,
-	infJump        = false,
-	noclip         = false,
-	antiAfk        = true,
-	potatoGraphics = false,
+	walkSpeed        = 16,
+	jumpPower        = 50,
+	infJump          = false,
+	noclip           = false,
+	antiAfk          = true,
+	potatoGraphics   = false,
 }
 
 local STATE = {
-	rollsCount     = 0,
-	rebirthCount   = 0,
-	collectedCount = 0,
-	towerFloors    = 0,
-	currentTrait   = "None",
+	rollsCount        = 0,
+	rebirthCount      = 0,
+	collectedCount    = 0,
+	towerFloors       = 0,
+	currentTrait      = "None",
+	loopCurrentTower  = "None",
+	loopFloor         = 0,
+	loopStatus        = "Idle",
+	loopClearedCount  = 0,
 }
 
 -- Working Promo Codes list
@@ -119,10 +135,11 @@ local REMOTES = {
 	Sell        = findRemote({ "SellUnit", "SellUnits", "DeleteUnit", "SellRarity" }),
 
 	-- Tower
-	TowerStart  = findRemote({ "StartTower", "EnterTower", "TowerFloor" }),
-	TowerNext   = findRemote({ "NextFloor", "FloorNext", "TowerAdvance" }),
-	TowerAttack = findRemote({ "TowerAttack", "AttackFloor", "TowerDamage" }),
-	TowerChest  = findRemote({ "ClaimChest", "ClaimTower", "TowerReward" }),
+	TowerStart  = findRemote({ "StartTower", "EnterTower", "TowerFloor", "SelectTower", "TowerSelect", "JoinTower", "PlayTower" }),
+	TowerNext   = findRemote({ "NextFloor", "FloorNext", "TowerAdvance", "AdvanceFloor", "FloorClear" }),
+	TowerAttack = findRemote({ "TowerAttack", "AttackFloor", "TowerDamage", "DamageTower", "HitMob" }),
+	TowerChest  = findRemote({ "ClaimChest", "ClaimTower", "TowerReward", "ClaimFloorChest", "OpenChest" }),
+	TowerExit   = findRemote({ "LeaveTower", "ExitTower", "QuitTower", "ReturnLobby", "TowerLeave", "TowerExit", "LobbyReturn" }),
 
 	-- Rewards & General
 	Rebirth     = findRemote({ "Rebirth", "Prestige", "Ascend" }),
@@ -244,6 +261,212 @@ task.spawn(function()
 			end
 		end
 		task.wait(0.3)
+	end
+end)
+
+-- ==================== Dedicated Auto Tower Loop Engine (Non-Infinity) ====================
+local TOWER_DEFINITIONS = {
+	{ id = "Dragon",     name = "Dragon Tower",      label = "Dragon Tower [Easy]",      config = "loopDragon" },
+	{ id = "Cursed",     name = "Cursed Tower",      label = "Cursed Tower [Medium]",    config = "loopCursed" },
+	{ id = "Pirate",     name = "Pirate Tower",      label = "Pirate Tower [Hard]",      config = "loopPirate" },
+	{ id = "HiddenLeaf", name = "Hidden Leaf Tower", label = "Hidden Leaf Tower [Extreme]", config = "loopLeaf" },
+	{ id = "Slayer",     name = "Slayer Tower",      label = "Slayer Tower [Nightmare]", config = "loopSlayer" },
+}
+
+local requestSkipTower = false
+
+local function getActiveTowerQueue()
+	local queue = {}
+	for _, t in ipairs(TOWER_DEFINITIONS) do
+		if CONFIG[t.config] then
+			table.insert(queue, t)
+		end
+	end
+	return queue
+end
+
+local function readTowerFloor()
+	local pgui = plr:FindFirstChild("PlayerGui")
+	if pgui then
+		for _, v in ipairs(pgui:GetDescendants()) do
+			if (v:IsA("TextLabel") or v:IsA("TextButton")) and v.Visible then
+				local txt = v.Text
+				local f = txt:match("[Ff]loor%s*[:#]?%s*(%d+)") or txt:match("(%d+)%s*/%s*100")
+				if f then return tonumber(f) end
+			end
+		end
+	end
+	return nil
+end
+
+local function isInTower()
+	local pgui = plr:FindFirstChild("PlayerGui")
+	if pgui then
+		for _, name in ipairs({ "TowerUI", "Tower", "FloorUI", "DungeonUI", "TowerHUD", "TowerFrame" }) do
+			local ui = pgui:FindFirstChild(name, true)
+			if ui and ui:IsA("GuiObject") and ui.Visible then
+				return true
+			end
+		end
+	end
+	if workspace:FindFirstChild("Tower") or workspace:FindFirstChild("CurrentTower") or workspace:FindFirstChild("Dungeon") then
+		return true
+	end
+	if readTowerFloor() then return true end
+	return false
+end
+
+local function startTower(tower)
+	STATE.loopCurrentTower = tower.name
+	STATE.loopStatus = "Entering " .. tower.name
+	STATE.loopFloor = 1
+
+	-- Strategy A: Remote Event / Remote Function
+	if REMOTES.TowerStart then
+		fire(REMOTES.TowerStart, tower.name)
+		fire(REMOTES.TowerStart, tower.id)
+		fire(REMOTES.TowerStart, { Tower = tower.name })
+		fire(REMOTES.TowerStart, { Tower = tower.id })
+	end
+
+	-- Strategy B: Physical Portal / Touch / Proximity Prompt in Workspace
+	pcall(function()
+		local portals = workspace:FindFirstChild("Towers")
+			or workspace:FindFirstChild("TowerPortals")
+			or workspace:FindFirstChild("Portals")
+			or workspace:FindFirstChild("Tower")
+		if portals and plr.Character and plr.Character.PrimaryPart then
+			local hrp = plr.Character.PrimaryPart
+			for _, obj in ipairs(portals:GetDescendants()) do
+				local oName = obj.Name:lower()
+				if oName:find(tower.id:lower()) or oName:find(tower.name:lower()) then
+					local prompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
+					if prompt then
+						fireproximityprompt(prompt)
+					elseif obj:IsA("BasePart") then
+						firetouchinterest(hrp, obj, 0)
+						task.wait(0.1)
+						firetouchinterest(hrp, obj, 1)
+					end
+					break
+				end
+			end
+		end
+	end)
+end
+
+local function exitTower()
+	STATE.loopStatus = "Exiting Tower..."
+	if REMOTES.TowerExit then fire(REMOTES.TowerExit) end
+	if REMOTES.TowerStart then
+		fire(REMOTES.TowerStart, "Leave")
+		fire(REMOTES.TowerStart, "Exit")
+	end
+
+	pcall(function()
+		local pgui = plr:FindFirstChild("PlayerGui")
+		if pgui then
+			for _, b in ipairs(pgui:GetDescendants()) do
+				if b:IsA("TextButton") or b:IsA("ImageButton") then
+					local bName = b.Name:lower()
+					local bText = (b:IsA("TextButton") and b.Text or ""):lower()
+					if bName:find("leave") or bName:find("exit") or bName:find("lobby")
+						or bText:find("leave") or bText:find("exit") or bText:find("lobby") then
+						for _, conn in ipairs(getconnections(b.MouseButton1Click or b.Activated)) do
+							conn:Fire()
+						end
+					end
+				end
+			end
+		end
+	end)
+
+	pcall(function()
+		local spawn = workspace:FindFirstChild("SpawnLocation")
+			or (workspace:FindFirstChild("Lobby") and workspace.Lobby:FindFirstChildWhichIsA("SpawnLocation"))
+		if spawn and plr.Character and plr.Character.PrimaryPart then
+			plr.Character.PrimaryPart.CFrame = spawn.CFrame + Vector3.new(0, 3, 0)
+		end
+	end)
+end
+
+-- 4.1 Dedicated Auto Loop Towers Worker (Excluding Infinity)
+task.spawn(function()
+	local queueIndex = 1
+	local towerStartTime = 0
+	local wasInTower = false
+	local floorCounter = 1
+
+	while alive() do
+		if CONFIG.autoLoopTowers then
+			local queue = getActiveTowerQueue()
+			if #queue > 0 then
+				if queueIndex > #queue then queueIndex = 1 end
+				local activeTower = queue[queueIndex]
+				local inTowerNow = isInTower()
+				local detectedFloor = readTowerFloor()
+				if detectedFloor then floorCounter = detectedFloor end
+
+				if inTowerNow then
+					wasInTower = true
+					STATE.loopCurrentTower = activeTower.name
+					STATE.loopFloor = floorCounter
+					STATE.loopStatus = "Climbing " .. activeTower.name .. " (Floor " .. floorCounter .. ")"
+
+					if REMOTES.TowerNext then fire(REMOTES.TowerNext) end
+					if CONFIG.loopAutoAttack and REMOTES.TowerAttack then fire(REMOTES.TowerAttack) end
+					if CONFIG.loopAutoChest and REMOTES.TowerChest then fire(REMOTES.TowerChest) end
+
+					local elapsed = (towerStartTime > 0) and (os.time() - towerStartTime) or 0
+					local reachedMaxFloor = (floorCounter >= CONFIG.loopFloorLimit)
+					local timedOut = (elapsed >= CONFIG.loopTimeout and towerStartTime > 0)
+					local dead = (plr.Character and plr.Character:FindFirstChildOfClass("Humanoid") and plr.Character.Humanoid.Health <= 0)
+
+					if reachedMaxFloor or timedOut or dead or requestSkipTower then
+						requestSkipTower = false
+						STATE.loopStatus = reachedMaxFloor and "Floor Limit Reached! Switching..."
+							or (timedOut and "Time Limit Reached! Switching..."
+							or (dead and "Player Died! Switching..." or "Skipped! Switching..."))
+
+						exitTower()
+						STATE.loopClearedCount = STATE.loopClearedCount + 1
+						queueIndex = (queueIndex % #queue) + 1
+						towerStartTime = 0
+						floorCounter = 1
+						task.wait(2.5)
+					end
+				else
+					if wasInTower then
+						wasInTower = false
+						STATE.loopClearedCount = STATE.loopClearedCount + 1
+						queueIndex = (queueIndex % #queue) + 1
+						activeTower = queue[queueIndex]
+						floorCounter = 1
+						task.wait(1.5)
+					end
+
+					if requestSkipTower then
+						requestSkipTower = false
+						queueIndex = (queueIndex % #queue) + 1
+						activeTower = queue[queueIndex]
+					end
+
+					STATE.loopCurrentTower = activeTower.name
+					STATE.loopStatus = "Entering " .. activeTower.name .. "..."
+					startTower(activeTower)
+					towerStartTime = os.time()
+					floorCounter = 1
+					task.wait(2.0)
+				end
+			else
+				STATE.loopStatus = "No Towers Enabled in Queue"
+				task.wait(1.0)
+			end
+		else
+			towerStartTime = 0
+			requestSkipTower = false
+		end
+		task.wait(0.4)
 	end
 end)
 
@@ -498,10 +721,110 @@ InvTab:CreateToggle({
 
 -- ==================== TAB 4: Tower & Combat ====================
 local TowerTab = Window:CreateTab("Tower & Combat", 4483362458)
-TowerTab:CreateSection("Tower Progression")
+
+-- ⭐️ DEDICATED FEATURE: AUTO TOWER LOOP (NON-INFINITY)
+TowerTab:CreateSection("Auto Tower Loop (Non-Infinity) - เล่นวนทุกหอคอย")
+
+local LoopStatusPara = TowerTab:CreateParagraph({
+	Title = "Tower Loop Status (สถานะการวนหอคอย)",
+	Content = "สถานะ: ปิดการทำงาน | หอคอย: - | ชั้น: 0/100 | เคลียร์แล้ว: 0 รอบ\n(หมายเหตุ: ระบบตัด Infinity Tower ออก 100% ตามคำสั่ง)",
+})
 
 TowerTab:CreateToggle({
-	Name = "Auto Tower Climb (ไต่หอคอยอัตโนมัติ)",
+	Name = "Auto Loop Towers (เล่นวนทุกหอคอย ยกเว้น Infinity)",
+	CurrentValue = CONFIG.autoLoopTowers,
+	Flag = "AutoLoopTowers",
+	Callback = function(val)
+		CONFIG.autoLoopTowers = val
+		if val then
+			ThawornUI:Notify({
+				Title = "Tower Loop Started",
+				Content = "เริ่มระบบเล่นวนหอคอย (Dragon, Cursed, Pirate, Leaf, Slayer)",
+				Duration = 3,
+			})
+		end
+	end,
+})
+
+TowerTab:CreateSlider({
+	Name = "Floor Limit Per Tower (จำกัดชั้นสูงสุดต่อหอคอย)",
+	Range = {10, 100},
+	Increment = 5,
+	Suffix = "floors",
+	CurrentValue = CONFIG.loopFloorLimit,
+	Flag = "LoopFloorLimit",
+	Callback = function(val) CONFIG.loopFloorLimit = val end,
+})
+
+TowerTab:CreateSlider({
+	Name = "Max Time Per Tower (เวลาสูงสุดต่อหอคอย)",
+	Range = {30, 600},
+	Increment = 30,
+	Suffix = "s",
+	CurrentValue = CONFIG.loopTimeout,
+	Flag = "LoopTimeout",
+	Callback = function(val) CONFIG.loopTimeout = val end,
+})
+
+TowerTab:CreateButton({
+	Name = "Skip To Next Tower Now (ข้ามไปหอคอยถัดไปทันที)",
+	Callback = function()
+		requestSkipTower = true
+		ThawornUI:Notify({
+			Title = "Tower Skipped",
+			Content = "กำลังตัดไปหอคอยถัดไปในลูป...",
+			Duration = 2,
+		})
+	end,
+})
+
+TowerTab:CreateSection("Loop Tower Filters (เลือกหอคอยที่ต้องการวน)")
+
+TowerTab:CreateToggle({
+	Name = "1. Dragon Tower [Easy] (หอคอยมังกร)",
+	CurrentValue = CONFIG.loopDragon,
+	Flag = "LoopDragon",
+	Callback = function(val) CONFIG.loopDragon = val end,
+})
+
+TowerTab:CreateToggle({
+	Name = "2. Cursed Tower [Medium] (หอคอยคำสาป)",
+	CurrentValue = CONFIG.loopCursed,
+	Flag = "LoopCursed",
+	Callback = function(val) CONFIG.loopCursed = val end,
+})
+
+TowerTab:CreateToggle({
+	Name = "3. Pirate Tower [Hard] (หอคอยโจรสลัด)",
+	CurrentValue = CONFIG.loopPirate,
+	Flag = "LoopPirate",
+	Callback = function(val) CONFIG.loopPirate = val end,
+})
+
+TowerTab:CreateToggle({
+	Name = "4. Hidden Leaf Tower [Extreme] (หอคอยโคโนฮะ)",
+	CurrentValue = CONFIG.loopLeaf,
+	Flag = "LoopLeaf",
+	Callback = function(val) CONFIG.loopLeaf = val end,
+})
+
+TowerTab:CreateToggle({
+	Name = "5. Slayer Tower [Nightmare] (หอคอยพิฆาต)",
+	CurrentValue = CONFIG.loopSlayer,
+	Flag = "LoopSlayer",
+	Callback = function(val) CONFIG.loopSlayer = val end,
+})
+
+TowerTab:CreateParagraph({
+	Title = "Infinity Tower Excluded (ยกเว้น Infinity Tower 100%)",
+	Content = "Infinity Tower ถูกตัดออกจากลูปถาวร เพื่อให้ระบบเน้นฟาร์ม Gear สำคัญครบทั้ง 5 หอคอยโดยไม่ติดลูปไร้จุดสิ้นสุด",
+})
+
+-- SECTION: SINGLE TOWER & COMBAT AUTOMATION
+TowerTab:CreateSection("Single Tower & Combat Automation (โหมดหอคอยเดี่ยว)")
+
+TowerTab:CreateToggle({
+	Name = "Auto Tower Climb (ไต่หอคอยเดี่ยวอัตโนมัติ)",
 	CurrentValue = CONFIG.autoTower,
 	Flag = "AutoTower",
 	Callback = function(val) CONFIG.autoTower = val end,
@@ -534,6 +857,27 @@ TowerTab:CreateToggle({
 	Flag = "ClaimChests",
 	Callback = function(val) CONFIG.claimChests = val end,
 })
+
+-- Live Loop Status Update Loop
+task.spawn(function()
+	while alive() do
+		if LoopStatusPara and LoopStatusPara.Set then
+			pcall(function()
+				LoopStatusPara:Set({
+					Title = "Tower Loop Status (สถานะการวนหอคอย)",
+					Content = string.format("สถานะ: %s\nหอคอย: %s | ชั้น: %d/%d\nเคลียร์แล้ว: %d รอบ (Infinity Tower: ปิดกั้นถาวร)",
+						STATE.loopStatus,
+						STATE.loopCurrentTower,
+						STATE.loopFloor,
+						CONFIG.loopFloorLimit,
+						STATE.loopClearedCount
+					)
+				})
+			end)
+		end
+		task.wait(1.0)
+	end
+end)
 
 -- ==================== TAB 5: Farm & Rewards ====================
 local FarmTab = Window:CreateTab("Farm & Rewards", 4483362458)
