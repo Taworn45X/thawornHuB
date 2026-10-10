@@ -4,12 +4,12 @@
 --  Connects Roblox Game Instance to Local Antigravity MCP Server (Rojo-Style)
 -- ==============================================================================
 
+local CANDIDATE_HOSTS = { "127.0.0.1", "192.168.10.155" }
+local currentHostIdx = 1
+
 local BRIDGE_CONFIG = {
-    -- เปลี่ยนเป็น IP เครื่องคอมพิวเตอร์ของคุณ หากรันบนมือถือผ่าน Wi-Fi (เช่น "192.168.1.50")
-    -- หากต่อสาย USB ให้ใช้ "127.0.0.1" ร่วมกับคำสั่ง adb reverse tcp:34872 tcp:34872
-    HOST = "127.0.0.1",
     PORT = 34872,
-    POLL_INTERVAL = 0.2, -- 200ms
+    POLL_INTERVAL = 0.25, -- 250ms
     HEARTBEAT_INTERVAL = 2.0
 }
 
@@ -29,44 +29,60 @@ local RunService       = game:GetService("RunService")
 local StarterGui       = game:GetService("StarterGui")
 local LocalPlayer      = Players.LocalPlayer
 
-local BASE_URL = string.format("http://%s:%d", BRIDGE_CONFIG.HOST, BRIDGE_CONFIG.PORT)
+local function getBaseUrl()
+    return string.format("http://%s:%d", CANDIDATE_HOSTS[currentHostIdx], BRIDGE_CONFIG.PORT)
+end
 
 -- Polyfill Request API
 local httpRequest = (syn and syn.request) or (http and http.request) or http_request or request
-if not httpRequest then
-    warn("[LiveBridge] Error: Executor does not support HTTP Request API (request/http_request missing).")
-    return
-end
 
 local function notify(text)
     pcall(function()
         StarterGui:SetCore("SendNotification", {
             Title = "Roblox LiveBridge",
             Text = text,
-            Duration = 3
+            Duration = 4
         })
     end)
     print("[LiveBridge] " .. text)
 end
 
+if not httpRequest then
+    notify("❌ Executor ไม่รองรับ HTTP request (ฟังก์ชัน request ขาดหาย)")
+    return
+end
+
 -- ------------------------------------------------------------------------------
---  1. HTTP WRAPPERS
+--  1. HTTP WRAPPERS (With Auto Host Failover)
 -- ------------------------------------------------------------------------------
+local isConnectedAlready = false
+
 local function get(endpoint)
+    local url = getBaseUrl() .. endpoint
     local ok, res = pcall(httpRequest, {
-        Url = BASE_URL .. endpoint,
+        Url = url,
         Method = "GET"
     })
     if ok and res and res.StatusCode == 200 then
+        if not isConnectedAlready then
+            isConnectedAlready = true
+            notify("🟢 เชื่อมต่อ AI สำเร็จ! (" .. CANDIDATE_HOSTS[currentHostIdx] .. ")")
+        end
         local okJson, data = pcall(HttpService.JSONDecode, HttpService, res.Body)
         if okJson then return data end
+    else
+        -- Failover to other host if disconnected
+        if not isConnectedAlready then
+            currentHostIdx = (currentHostIdx % #CANDIDATE_HOSTS) + 1
+        end
     end
     return nil
 end
 
 local function post(endpoint, payload)
+    local url = getBaseUrl() .. endpoint
     local ok, res = pcall(httpRequest, {
-        Url = BASE_URL .. endpoint,
+        Url = url,
         Method = "POST",
         Headers = { ["Content-Type"] = "application/json" },
         Body = HttpService:JSONEncode(payload)
