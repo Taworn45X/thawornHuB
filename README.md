@@ -21,6 +21,7 @@ The loader automatically detects your current game by `PlaceId`, downloads the c
 | Game Name | Status | PlaceId | Key Features |
 | :--- | :---: | :---: | :--- |
 | **Build and Kill Zombies** | ✅ Active | `105011592530400` | Auto Drive (100 studs/s), Ghost Obstacles (No-Clip), Adaptive Anti-Snap, Auto Roll & Buy, Auto Build, Skills, Quests, Anti-AFK |
+| **Anime Dice [UPD 7]** | ✅ Active | `113290951185459` | Auto Fast Roll, Auto Rebirth, Auto Collect Drops/Orbs, Auto Tower, Quests, Dual-Engine (AKkiwi & ScriptBlox) |
 
 ---
 
@@ -39,7 +40,8 @@ The loader automatically detects your current game by `PlaceId`, downloads the c
 thawornHuB/
 ├── loader.lua                  # Universal Oneliner Loader
 ├── games/
-│   └── buildzombies.lua        # Build and Kill Zombies Suite
+│   ├── buildzombies.lua        # Build and Kill Zombies Suite
+│   └── animedice.lua           # Anime Dice Automation Suite
 ├── lib/
 │   └── ThawornUI.lua           # Zero-Telemetry Rayfield Interface Engine
 └── README.md                   # Documentation & Setup Guide

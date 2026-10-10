@@ -33,16 +33,24 @@ if makefolder and not (isfolder and isfolder(CACHE_DIR)) then
     pcall(makefolder, CACHE_DIR)
 end
 
--- Game Registry: Map PlaceId to script path
+-- Game Registry: Map PlaceId / GameId to script path
 local GAMES = {
     [105011592530400] = {
         name = "Build and Kill Zombies",
         file = "games/buildzombies.lua",
     },
+    [113290951185459] = {
+        name = "Anime Dice [UPD 7]",
+        file = "games/animedice.lua",
+    },
+    [10708913337] = {
+        name = "Anime Dice [UPD 7]",
+        file = "games/animedice.lua",
+    },
 }
 
 -- Detect active game
-local gameInfo = GAMES[game.PlaceId]
+local gameInfo = GAMES[game.PlaceId] or GAMES[game.GameId]
 
 if not gameInfo then
     notify(SCRIPT_NAME, "Unsupported Game (PlaceId: " .. tostring(game.PlaceId) .. ")", 5)
