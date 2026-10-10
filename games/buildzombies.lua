@@ -78,6 +78,7 @@ local CONFIG = {
 	speed        = 100,    -- studs/s; see the Speed note in the header
 	adaptive     = true,   -- back off after an early correction, creep back up
 	ghostObstacles = true, -- rocks/walls in front of the bumper lose collision (local)
+	centerOnStart = true,  -- lift car and align to road center on spawn
 	endOnStall   = true,   -- end the run once the distance stops growing
 	stallSeconds = 3,
 	zoneData     = "",     -- learned "at:spd,at:spd" speed zones; a STRING because
@@ -876,6 +877,49 @@ local function restoreGhosts()
 	table.clear(activeGroundParts)
 end
 
+-- Center detection: Finds road center line Z from Stage geometry or Lobby
+local function getRoadCenterZ()
+	local gameF = workspace:FindFirstChild("Game")
+	local stagesF = gameF and gameF:FindFirstChild("Stages")
+	if stagesF then
+		for _, name in ipairs({ "Stage_1", "Stage_0", "Start", "StartRamp" }) do
+			local s = stagesF:FindFirstChild(name)
+			if s then
+				for _, p in ipairs(s:GetDescendants()) do
+					if p:IsA("BasePart") then
+						local pn = p.Name:lower()
+						if (pn:find("floor") or pn:find("road") or pn:find("ramp") or pn:find("track") or pn:find("slab")) and p.Size.X > 30 then
+							return p.Position.Z
+						end
+					end
+				end
+			end
+		end
+		for _, s in ipairs(stagesF:GetChildren()) do
+			for _, p in ipairs(s:GetDescendants()) do
+				if p:IsA("BasePart") then
+					local pn = p.Name:lower()
+					if (pn:find("floor") or pn:find("road") or pn:find("track") or pn:find("slab")) and math.max(p.Size.X, p.Size.Z) > 80 then
+						return p.Position.Z
+					end
+				end
+			end
+		end
+	end
+	local lobby = gameF and gameF:FindFirstChild("Lobby")
+	if lobby then
+		for _, p in ipairs(lobby:GetDescendants()) do
+			if p:IsA("BasePart") then
+				local pn = p.Name:lower()
+				if (pn:find("road") or pn:find("track") or pn:find("ramp")) and p.Size.X > 30 then
+					return p.Position.Z
+				end
+			end
+		end
+	end
+	return 0
+end
+
 local function doRun(manual)
 	STATE.phase = "driving"
 	ensureOnFoot()
@@ -895,6 +939,19 @@ local function doRun(manual)
 	axis = Vector3.new(axis.X, 0, axis.Z)
 	axis = axis.Magnitude > 0 and axis.Unit or Vector3.new(1, 0, 0)
 	local side = Vector3.new(-axis.Z, 0, axis.X)
+
+	-- ==================== Lift & Center Car on Start ====================
+	if CONFIG.centerOnStart then
+		local centerZ = getRoadCenterZ()
+		local curCF = car:GetPivot()
+		local liftPos = Vector3.new(curCF.Position.X, curCF.Position.Y + 3.5, centerZ)
+		pcall(function()
+			car:PivotTo(CFrame.lookAt(liftPos, liftPos + axis))
+		end)
+		task.wait(0.15)
+		origin = Vector3.new(origin.X, origin.Y, centerZ)
+	end
+
 	local serverTop = car:GetAttribute("TopSpeed") or 0
 	local spd = targetSpeed(serverTop)
 	local accel = math.max(car:GetAttribute("Accel") or 0, 40)
@@ -1262,6 +1319,46 @@ FarmTab:CreateToggle({
 	Callback = function(val)
 		CONFIG.ghostObstacles = val
 		if not val then restoreGhosts() end
+	end,
+})
+
+FarmTab:CreateToggle({
+	Name = "Center & Lift Car on Start (ยกรถเริ่มตรงกลาง)",
+	CurrentValue = CONFIG.centerOnStart,
+	Flag = "CenterOnStart",
+	Callback = function(val)
+		CONFIG.centerOnStart = val
+	end,
+})
+
+FarmTab:CreateButton({
+	Name = "Lift & Center Car Now (ยกรถไปตรงกลางทันที)",
+	Callback = function()
+		local car = myCar()
+		if car and car.PrimaryPart then
+			local centerZ = getRoadCenterZ()
+			local axis = car:GetAttribute("RunAxis") or Vector3.new(1, 0, 0)
+			axis = Vector3.new(axis.X, 0, axis.Z)
+			axis = axis.Magnitude > 0 and axis.Unit or Vector3.new(1, 0, 0)
+			local curCF = car:GetPivot()
+			local liftPos = Vector3.new(curCF.Position.X, curCF.Position.Y + 3.5, centerZ)
+			pcall(function()
+				car:PivotTo(CFrame.lookAt(liftPos, liftPos + axis))
+			end)
+			Rayfield:Notify({
+				Title = "thawornHuB",
+				Content = string.format("ยกรถไปตรงกลางเรียบร้อย (Z: %.1f)", centerZ),
+				Duration = 3,
+				Image = 4483362458,
+			})
+		else
+			Rayfield:Notify({
+				Title = "thawornHuB",
+				Content = "ไม่พบรถในขณะนี้ กรุณาเรียกรถก่อน",
+				Duration = 3,
+				Image = 4483362458,
+			})
+		end
 	end,
 })
 
