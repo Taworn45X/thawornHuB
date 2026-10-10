@@ -308,33 +308,138 @@ local function getActiveTowerQueue()
 end
 
 local function readTowerFloor()
-	local pgui = plr:FindFirstChild("PlayerGui")
-	if pgui then
-		for _, v in ipairs(pgui:GetDescendants()) do
-			if (v:IsA("TextLabel") or v:IsA("TextButton")) and v.Visible then
-				local txt = v.Text
-				local f = txt:match("[Ff]loor%s*[:#]?%s*(%d+)") or txt:match("(%d+)%s*/%s*100")
-				if f then return tonumber(f) end
+	local detectedFloor = nil
+
+	-- 1. Check Attributes on Player and Workspace
+	for _, attr in ipairs({ "Floor", "CurrentFloor", "TowerFloor", "Stage", "CurrentStage", "Wave" }) do
+		local val = plr:GetAttribute(attr) or workspace:GetAttribute(attr)
+		if type(val) == "number" and val > 0 then
+			detectedFloor = math.floor(val)
+			break
+		end
+	end
+
+	-- 2. Check ValueObjects in leaderstats or PlayerData
+	if not detectedFloor then
+		local ls = plr:FindFirstChild("leaderstats") or plr:FindFirstChild("PlayerData")
+		if ls then
+			for _, name in ipairs({ "Floor", "CurrentFloor", "TowerFloor", "Stage", "Wave" }) do
+				local val = ls:FindFirstChild(name)
+				if val and (val:IsA("IntValue") or val:IsA("NumberValue")) and val.Value > 0 then
+					detectedFloor = math.floor(val.Value)
+					break
+				end
 			end
 		end
 	end
-	return nil
+
+	-- 3. Check Workspace tower models
+	if not detectedFloor then
+		local towerObj = workspace:FindFirstChild("Tower")
+			or workspace:FindFirstChild("CurrentTower")
+			or workspace:FindFirstChild("Dungeon")
+		if towerObj then
+			for _, attr in ipairs({ "Floor", "CurrentFloor", "Stage" }) do
+				local val = towerObj:GetAttribute(attr)
+				if type(val) == "number" and val > 0 then
+					detectedFloor = math.floor(val)
+					break
+				end
+			end
+		end
+	end
+
+	-- 4. Deep PlayerGui Text Scanning
+	if not detectedFloor then
+		local pgui = plr:FindFirstChild("PlayerGui")
+		if pgui then
+			for _, v in ipairs(pgui:GetDescendants()) do
+				if (v:IsA("TextLabel") or v:IsA("TextButton")) and v.Visible then
+					local txt = v.Text
+					if txt and #txt > 0 then
+						local f = txt:match("[Ff]loor%s*[:#]?%s*(%d+)")
+							or txt:match("[Ss]tage%s*[:#]?%s*(%d+)")
+							or txt:match("[Ww]ave%s*[:#]?%s*(%d+)")
+							or txt:match("ชั้น%s*[:#]?%s*(%d+)")
+							or txt:match("ชั้นที่%s*[:#]?%s*(%d+)")
+							or txt:match("(%d+)%s*/%s*%d+")
+							or txt:match("%f[%a][Ff]%s*(%d+)%f[%A]")
+						if f then
+							local num = tonumber(f)
+							if num and num > 0 and num <= 500 then
+								detectedFloor = num
+								break
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if detectedFloor and detectedFloor > 0 then
+		STATE.loopFloor = detectedFloor
+		return detectedFloor
+	end
+
+	return (STATE.loopFloor and STATE.loopFloor > 0) and STATE.loopFloor or nil
 end
 
 local function isInTower()
+	-- 1. Floor detected is absolute proof of tower active
+	if readTowerFloor() then return true end
+
+	-- 2. Explicit Attributes
+	if plr:GetAttribute("InTower") == true or plr:GetAttribute("InDungeon") == true then
+		return true
+	end
+
+	-- 3. Check ScreenGui and GuiObjects in PlayerGui
 	local pgui = plr:FindFirstChild("PlayerGui")
 	if pgui then
-		for _, name in ipairs({ "TowerUI", "Tower", "FloorUI", "DungeonUI", "TowerHUD", "TowerFrame" }) do
+		for _, name in ipairs({
+			"TowerUI", "Tower", "FloorUI", "DungeonUI", "TowerHUD", "TowerFrame",
+			"Dungeon", "FloorFrame", "TowerBattle", "DungeonHUD", "TowerGame", "InGameTower"
+		}) do
 			local ui = pgui:FindFirstChild(name, true)
-			if ui and ui:IsA("GuiObject") and ui.Visible then
+			if ui then
+				if ui:IsA("ScreenGui") and ui.Enabled then
+					return true
+				elseif ui:IsA("GuiObject") and ui.Visible then
+					local root = ui:FindFirstAncestorOfClass("ScreenGui")
+					if not root or root.Enabled then
+						return true
+					end
+				end
+			end
+		end
+	end
+
+	-- 4. Check Workspace Models
+	for _, name in ipairs({ "Tower", "CurrentTower", "Dungeon", "ActiveTower", "TowerMap", "DungeonMap" }) do
+		if workspace:FindFirstChild(name) then
+			return true
+		end
+	end
+
+	-- 5. Physical Altitude / World Position check (Dungeons are in sky or far from lobby)
+	local char = plr.Character
+	if char and char.PrimaryPart then
+		local pos = char.PrimaryPart.Position
+		local spawn = workspace:FindFirstChild("SpawnLocation")
+			or (workspace:FindFirstChild("Lobby") and workspace.Lobby:FindFirstChildWhichIsA("SpawnLocation"))
+		if spawn then
+			local dist = (pos - spawn.Position).Magnitude
+			if pos.Y > 350 or dist > 1400 then
+				return true
+			end
+		else
+			if pos.Y > 350 then
 				return true
 			end
 		end
 	end
-	if workspace:FindFirstChild("Tower") or workspace:FindFirstChild("CurrentTower") or workspace:FindFirstChild("Dungeon") then
-		return true
-	end
-	if readTowerFloor() then return true end
+
 	return false
 end
 
@@ -584,6 +689,28 @@ task.spawn(function()
 end)
 
 -- ==================== Telemetry & Live Monitor System ====================
+local function parseNumberString(str)
+	if not str then return nil end
+	str = tostring(str):gsub(",", ""):gsub("%s+", "")
+	local num, suffix = str:match("^(%d+%.?%d*)([kKmMbB]?)$")
+	if not num then
+		num, suffix = str:match("(%d+%.?%d*)([kKmMbB]?)$")
+	end
+	if num then
+		local val = tonumber(num)
+		if not val then return nil end
+		if suffix == "k" or suffix == "K" then
+			val = val * 1000
+		elseif suffix == "m" or suffix == "M" then
+			val = val * 1000000
+		elseif suffix == "b" or suffix == "B" then
+			val = val * 1000000000
+		end
+		return math.floor(val)
+	end
+	return nil
+end
+
 local function formatNumber(n)
 	local str = tostring(math.floor(n or 0))
 	local formatted = str:reverse():gsub("(%d%d%d)", "%1,"):reverse()
@@ -592,43 +719,143 @@ local function formatNumber(n)
 end
 
 local function getRealRollsCount()
+	local detected = 0
+
+	-- 1. leaderstats check (Number, Int, or String values)
 	local ls = plr:FindFirstChild("leaderstats")
 	if ls then
-		for _, name in ipairs({ "Rolls", "Roll", "TotalRolls", "Spins", "RollCount" }) do
+		for _, name in ipairs({
+			"Rolls", "Roll", "TotalRolls", "Total_Rolls", "Spins", "RollCount",
+			"Roll_Count", "DiceRolls", "DicesRolled", "Dice", "Dices", "RollsAmount", "RollsCount"
+		}) do
 			local val = ls:FindFirstChild(name)
-			if val and (val:IsA("IntValue") or val:IsA("NumberValue")) then
-				return val.Value
-			end
-		end
-	end
-
-	for _, attr in ipairs({ "Rolls", "TotalRolls", "RollCount", "Spins" }) do
-		local val = plr:GetAttribute(attr)
-		if type(val) == "number" then return val end
-	end
-
-	local pgui = plr:FindFirstChild("PlayerGui")
-	if pgui then
-		for _, g in ipairs(pgui:GetDescendants()) do
-			if (g:IsA("TextLabel") or g:IsA("TextButton")) and g.Visible then
-				local m = g.Text:match("[Rr]olls?%s*[:#]?%s*([%d,]+)")
-				if m then
-					local num = tonumber((m:gsub(",", "")))
-					if num and num > STATE.rollsCount then return num end
+			if val then
+				if val:IsA("IntValue") or val:IsA("NumberValue") then
+					if val.Value > detected then detected = val.Value end
+				elseif val:IsA("StringValue") then
+					local parsed = parseNumberString(val.Value)
+					if parsed and parsed > detected then detected = parsed end
 				end
 			end
 		end
 	end
 
-	return STATE.rollsCount
+	-- 2. Player Data folder check (Common in Anime games)
+	for _, folderName in ipairs({ "PlayerData", "Data", "Stats", "Profile", "SaveData" }) do
+		local folder = plr:FindFirstChild(folderName)
+			or (ReplicatedStorage:FindFirstChild(folderName) and ReplicatedStorage[folderName]:FindFirstChild(plr.Name))
+		if folder then
+			for _, name in ipairs({
+				"Rolls", "Roll", "TotalRolls", "Spins", "RollCount", "DiceRolls",
+				"DicesRolled", "Dice", "Dices", "RollsAmount", "RollsCount"
+			}) do
+				local val = folder:FindFirstChild(name, true)
+				if val then
+					if val:IsA("IntValue") or val:IsA("NumberValue") then
+						if val.Value > detected then detected = val.Value end
+					elseif val:IsA("StringValue") then
+						local parsed = parseNumberString(val.Value)
+						if parsed and parsed > detected then detected = parsed end
+					end
+				end
+			end
+		end
+	end
+
+	-- 3. Attributes on Player
+	for attrName, attrVal in pairs(plr:GetAttributes()) do
+		local lowerAttr = attrName:lower()
+		if lowerAttr:find("roll") or lowerAttr:find("spin") or lowerAttr:find("dice") then
+			if type(attrVal) == "number" and attrVal > detected then
+				detected = attrVal
+			elseif type(attrVal) == "string" then
+				local parsed = parseNumberString(attrVal)
+				if parsed and parsed > detected then detected = parsed end
+			end
+		end
+	end
+
+	-- 4. Screen / PlayerGui Scanning
+	local pgui = plr:FindFirstChild("PlayerGui")
+	if pgui then
+		for _, g in ipairs(pgui:GetDescendants()) do
+			if (g:IsA("TextLabel") or g:IsA("TextButton")) and g.Visible then
+				local txt = g.Text
+				if txt and #txt > 0 then
+					-- Pattern A: "Rolls: 1,500" or "Roll: 50" or "Spins: 100"
+					local m1 = txt:match("[Rr]olls?%s*[:#]?%s*([%d%.,]+%s*[kKmMbB]?)")
+						or txt:match("[Ss]pins?%s*[:#]?%s*([%d%.,]+%s*[kKmMbB]?)")
+						or txt:match("[Dd]ice%s*[:#]?%s*([%d%.,]+%s*[kKmMbB]?)")
+						or txt:match("สุ่ม%s*[:#]?%s*([%d%.,]+%s*[kKmMbB]?)")
+					if m1 then
+						local p = parseNumberString(m1)
+						if p and p > detected then detected = p end
+					end
+
+					-- Pattern B: "1,500 Rolls" or "1.5K Spins" or "100 ครั้ง"
+					local m2 = txt:match("([%d%.,]+%s*[kKmMbB]?)%s*[Rr]olls?")
+						or txt:match("([%d%.,]+%s*[kKmMbB]?)%s*[Ss]pins?")
+						or txt:match("([%d%.,]+%s*[kKmMbB]?)%s*ครั้ง")
+					if m2 then
+						local p = parseNumberString(m2)
+						if p and p > detected then detected = p end
+					end
+				end
+			end
+		end
+	end
+
+	if detected > STATE.rollsCount then
+		STATE.rollsCount = detected
+	end
+
+	return math.max(STATE.rollsCount, detected)
 end
 
+-- Hook real-time changes to rolls count
+pcall(function()
+	local function attachValue(v)
+		local name = v.Name:lower()
+		if name:find("roll") or name:find("spin") or name:find("dice") then
+			v.Changed:Connect(function(newVal)
+				local parsed = type(newVal) == "number" and newVal or parseNumberString(newVal)
+				if parsed and parsed > STATE.rollsCount then
+					STATE.rollsCount = parsed
+				end
+			end)
+		end
+	end
+
+	local ls = plr:FindFirstChild("leaderstats") or plr:WaitForChild("leaderstats", 5)
+	if ls then
+		for _, child in ipairs(ls:GetChildren()) do attachValue(child) end
+		ls.ChildAdded:Connect(attachValue)
+	end
+
+	plr.AttributeChanged:Connect(function(attr)
+		local lower = attr:lower()
+		if lower:find("roll") or lower:find("spin") or lower:find("dice") then
+			local val = plr:GetAttribute(attr)
+			local parsed = type(val) == "number" and val or parseNumberString(val)
+			if parsed and parsed > STATE.rollsCount then
+				STATE.rollsCount = parsed
+			end
+		end
+	end)
+end)
+
 local function getCurrentDungeonName()
-	if isInTower() then
-		if STATE.loopCurrentTower and STATE.loopCurrentTower ~= "None" then
-			return STATE.loopCurrentTower
+	local inTower = isInTower()
+
+	if inTower then
+		-- 1. Check workspace objects / attributes
+		for _, t in ipairs(TOWER_DEFINITIONS) do
+			if workspace:FindFirstChild(t.id) or workspace:FindFirstChild(t.name) then
+				return t.name
+			end
 		end
 
+		-- 2. Check PlayerGui for Tower keywords
 		local pgui = plr:FindFirstChild("PlayerGui")
 		if pgui then
 			for _, v in ipairs(pgui:GetDescendants()) do
@@ -639,14 +866,31 @@ local function getCurrentDungeonName()
 							return t.name
 						end
 					end
-					if txt:find("infinity") then
-						return "Infinity Tower"
-					end
+					if txt:find("dragon") or txt:find("มังกร") then return "Dragon Tower" end
+					if txt:find("cursed") or txt:find("คำสาป") then return "Cursed Tower" end
+					if txt:find("pirate") or txt:find("โจรสลัด") then return "Pirate Tower" end
+					if txt:find("leaf") or txt:find("hidden leaf") or txt:find("นินจา") then return "Hidden Leaf Tower" end
+					if txt:find("slayer") or txt:find("นักล่าอสูร") or txt:find("อสูร") then return "Slayer Tower" end
+					if txt:find("solo") or txt:find("leveling") then return "Solo Leveling Tower" end
+					if txt:find("infinity") then return "Infinity Tower" end
 				end
 			end
 		end
 
+		-- 3. If Auto Loop actively tracked a tower name
+		if STATE.loopCurrentTower and STATE.loopCurrentTower ~= "None" and STATE.loopCurrentTower ~= "" then
+			return STATE.loopCurrentTower
+		end
+
 		return "กำลังเล่นหอคอย (In Tower)"
+	end
+
+	-- When in Lobby
+	if CONFIG.autoLoopTowers then
+		if STATE.loopCurrentTower and STATE.loopCurrentTower ~= "None" and STATE.loopCurrentTower ~= "" then
+			return string.format("Lobby (คิวถัดไป: %s)", STATE.loopCurrentTower)
+		end
+		return "อยู่ใน Lobby (กำลังวนคิวหอคอย)"
 	end
 
 	return "อยู่ใน Lobby (ยังไม่ได้เข้าดันเจี้ยน)"
@@ -668,6 +912,7 @@ local function createStatusHUD()
 	local hud = Instance.new("ScreenGui")
 	hud.Name = "ThawornStatusHUD"
 	hud.ResetOnSpawn = false
+	hud.DisplayOrder = 999
 	pcall(function() hud.Parent = parent end)
 	if not hud.Parent then
 		hud.Parent = plr:FindFirstChild("PlayerGui")
@@ -675,13 +920,14 @@ local function createStatusHUD()
 
 	local frame = Instance.new("Frame")
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.new(0, 250, 0, 92)
+	frame.Size = UDim2.new(0, 290, 0, 96)
 	frame.Position = UDim2.new(0, 16, 0, 55)
 	frame.BackgroundColor3 = Color3.fromRGB(24, 18, 36)
 	frame.BackgroundTransparency = 0.12
 	frame.BorderSizePixel = 0
 	frame.Active = true
 	frame.Draggable = true
+	frame.ZIndex = 100
 	frame.Parent = hud
 
 	local corner = Instance.new("UICorner")
@@ -695,50 +941,54 @@ local function createStatusHUD()
 
 	local title = Instance.new("TextLabel")
 	title.Name = "Title"
-	title.Size = UDim2.new(1, -12, 0, 20)
-	title.Position = UDim2.new(0, 8, 0, 4)
+	title.Size = UDim2.new(1, -16, 0, 20)
+	title.Position = UDim2.new(0, 10, 0, 4)
 	title.BackgroundTransparency = 1
 	title.Text = "⚡ thawornHuB • Live Monitor"
 	title.TextColor3 = Color3.fromRGB(210, 160, 255)
 	title.TextSize = 12
 	title.Font = Enum.Font.GothamBold
 	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.ZIndex = 101
 	title.Parent = frame
 
 	local rollsLabel = Instance.new("TextLabel")
 	rollsLabel.Name = "RollsLabel"
-	rollsLabel.Size = UDim2.new(1, -12, 0, 20)
-	rollsLabel.Position = UDim2.new(0, 8, 0, 24)
+	rollsLabel.Size = UDim2.new(1, -16, 0, 20)
+	rollsLabel.Position = UDim2.new(0, 10, 0, 25)
 	rollsLabel.BackgroundTransparency = 1
 	rollsLabel.Text = "🎲 สุ่มลูกเต๋า: 0 ครั้ง"
 	rollsLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 	rollsLabel.TextSize = 12
 	rollsLabel.Font = Enum.Font.GothamMedium
 	rollsLabel.TextXAlignment = Enum.TextXAlignment.Left
+	rollsLabel.ZIndex = 101
 	rollsLabel.Parent = frame
 
 	local dungeonLabel = Instance.new("TextLabel")
 	dungeonLabel.Name = "DungeonLabel"
-	dungeonLabel.Size = UDim2.new(1, -12, 0, 20)
-	dungeonLabel.Position = UDim2.new(0, 8, 0, 44)
+	dungeonLabel.Size = UDim2.new(1, -16, 0, 20)
+	dungeonLabel.Position = UDim2.new(0, 10, 0, 47)
 	dungeonLabel.BackgroundTransparency = 1
 	dungeonLabel.Text = "🏰 ดันเจี้ยน: อยู่ใน Lobby"
 	dungeonLabel.TextColor3 = Color3.fromRGB(130, 245, 190)
 	dungeonLabel.TextSize = 12
 	dungeonLabel.Font = Enum.Font.GothamMedium
 	dungeonLabel.TextXAlignment = Enum.TextXAlignment.Left
+	dungeonLabel.ZIndex = 101
 	dungeonLabel.Parent = frame
 
 	local statusLabel = Instance.new("TextLabel")
 	statusLabel.Name = "StatusLabel"
-	statusLabel.Size = UDim2.new(1, -12, 0, 20)
-	statusLabel.Position = UDim2.new(0, 8, 0, 64)
+	statusLabel.Size = UDim2.new(1, -16, 0, 20)
+	statusLabel.Position = UDim2.new(0, 10, 0, 69)
 	statusLabel.BackgroundTransparency = 1
 	statusLabel.Text = "⏱️ สถานะ: พร้อมทำงาน"
 	statusLabel.TextColor3 = Color3.fromRGB(215, 215, 215)
 	statusLabel.TextSize = 11
 	statusLabel.Font = Enum.Font.Gotham
 	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	statusLabel.ZIndex = 101
 	statusLabel.Parent = frame
 
 	return {
@@ -842,7 +1092,12 @@ RollTab:CreateToggle({
 
 RollTab:CreateButton({
 	Name = "Instant Roll 1x (กดสุ่มทันที)",
-	Callback = function() if REMOTES.Roll then fire(REMOTES.Roll) end end,
+	Callback = function()
+		if REMOTES.Roll then
+			fire(REMOTES.Roll)
+			STATE.rollsCount = STATE.rollsCount + 1
+		end
+	end,
 })
 
 -- ==================== TAB 2: Traits & Reroll ====================
@@ -1119,6 +1374,18 @@ TowerTab:CreateToggle({
 	Callback = function(val) CONFIG.claimChests = val end,
 })
 
+-- Helper to safely update ThawornUI / Rayfield Paragraphs without crashing
+local function updateParagraph(para, title, content)
+	if not para then return end
+	pcall(function()
+		if type(para.Set) == "function" then
+			para:Set({ Title = title, Content = content })
+		elseif type(para.Update) == "function" then
+			para:Update({ Title = title, Content = content })
+		end
+	end)
+end
+
 -- Master Live Telemetry & HUD Update Loop
 task.spawn(function()
 	while alive() do
@@ -1127,13 +1394,27 @@ task.spawn(function()
 			local dungeon = getCurrentDungeonName()
 			local inTowerNow = isInTower()
 			local floor = readTowerFloor() or STATE.loopFloor
-			local status = STATE.loopStatus
 
-			if not inTowerNow and not CONFIG.autoLoopTowers then
-				if CONFIG.autoRoll then
-					status = "กำลังสุ่มลูกเต๋าความเร็วสูง"
+			-- Dynamic intelligent status derivation
+			local status = "พร้อมทำงาน / ประจำการที่ Lobby"
+
+			if inTowerNow then
+				if CONFIG.autoLoopTowers then
+					status = string.format("บอทไต่หอคอย: %s (ชั้น %s)", dungeon, (floor and floor > 0) and tostring(floor) or "1")
+				elseif CONFIG.autoTower then
+					status = string.format("ลงหอคอยอัตโนมัติ: %s (ชั้น %s)", dungeon, (floor and floor > 0) and tostring(floor) or "1")
 				else
-					status = "พร้อมทำงาน / ว่างงาน"
+					status = string.format("กำลังต่อสู้ในหอคอย (ชั้น %s)", (floor and floor > 0) and tostring(floor) or "1")
+				end
+			else
+				if CONFIG.autoLoopTowers then
+					status = STATE.loopStatus or "กำลังเตรียมเข้าหอคอยถัดไป..."
+				elseif CONFIG.autoRoll then
+					status = string.format("กำลังสุ่มลูกเต๋าความเร็วสูง (%.3fs)", CONFIG.rollSpeed or 0.05)
+				elseif CONFIG.autoReroll then
+					status = string.format("กำลังรีโรลหา Trait: %s", CONFIG.targetTrait or "All")
+				else
+					status = "พร้อมทำงาน / ประจำการที่ Lobby"
 				end
 			end
 
@@ -1149,33 +1430,29 @@ task.spawn(function()
 			end
 
 			-- 2. Update RollTab Paragraph
-			if RollStatsPara and RollStatsPara.Set then
-				RollStatsPara:Set({
-					Title = "🎲 สถิติการสุ่มลูกเต๋า (Live Roll Telemetry)",
-					Content = string.format("สุ่มไปแล้ว: %s ครั้ง\nความเร็วสุ่ม: %.3fs\nคุณสมบัติล่าสุด: %s\nสถานะการสุ่ม: %s",
-						formatNumber(rolls),
-						CONFIG.rollSpeed,
-						STATE.currentTrait or "None",
-						CONFIG.autoRoll and "กำลังสุ่มต่อเนื่อง" or "หยุดชั่วคราว"
-					)
-				})
-			end
+			updateParagraph(RollStatsPara,
+				"🎲 สถิติการสุ่มลูกเต๋า (Live Roll Telemetry)",
+				string.format("สุ่มไปแล้ว: %s ครั้ง\nความเร็วสุ่ม: %.3fs\nคุณสมบัติล่าสุด: %s\nสถานะการสุ่ม: %s",
+					formatNumber(rolls),
+					CONFIG.rollSpeed or 0.05,
+					STATE.currentTrait or "None",
+					CONFIG.autoRoll and "กำลังสุ่มต่อเนื่อง" or "หยุดชั่วคราว"
+				)
+			)
 
 			-- 3. Update TowerTab Paragraph
-			if LoopStatusPara and LoopStatusPara.Set then
-				LoopStatusPara:Set({
-					Title = "🏰 สถานะดันเจี้ยน & หอคอย (Live Dungeon Status)",
-					Content = string.format("ดันเจี้ยนที่กำลังเล่น: %s\nชั้นปัจจุบัน: %d / %d\nสถานะ: %s\nเคลียร์แล้ว: %d รอบ (Infinity Tower: ปิดกั้นถาวร)",
-						dungeon,
-						floor or 0,
-						CONFIG.loopFloorLimit,
-						status,
-						STATE.loopClearedCount
-					)
-				})
-			end
+			updateParagraph(LoopStatusPara,
+				"🏰 สถานะดันเจี้ยน & หอคอย (Live Dungeon Status)",
+				string.format("ดันเจี้ยนที่กำลังเล่น: %s\nชั้นปัจจุบัน: %s / %d\nสถานะ: %s\nเคลียร์แล้ว: %d รอบ (Infinity Tower: ปิดกั้นถาวร)",
+					dungeon,
+					(floor and floor > 0) and tostring(floor) or "-",
+					CONFIG.loopFloorLimit or 100,
+					status,
+					STATE.loopClearedCount or 0
+				)
+			)
 		end)
-		task.wait(0.7)
+		task.wait(0.5)
 	end
 end)
 
