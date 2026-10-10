@@ -805,8 +805,10 @@ local function isRoadOrFloor(part, groundY)
 
 	local pName = part.Name:lower()
 	local s = part.Size
+	local minHoriz = math.min(s.X, s.Z)
+	local maxHoriz = math.max(s.X, s.Z)
 
-	-- 1. Explicit Road, Floor, Exit, Ramp, Track, Plot keywords (Absolute Immunity)
+	-- 1. Pure road keywords on part name
 	local isPureRoad = pName:find("road") or pName:find("floor") or pName:find("track") 
 		or pName:find("runway") or pName:find("ground") or pName:find("ramp") 
 		or pName:find("street") or pName:find("start") or pName:find("exit")
@@ -818,12 +820,12 @@ local function isRoadOrFloor(part, groundY)
 		or pName:find("slab") or pName:find("tile") or pName:find("cross")
 
 	if isPureRoad then
-		if not pName:find("barricade") and not pName:find("barrier") and not pName:find("sawhorse") and not pName:find("jersey") then
+		if not pName:find("barricade") and not pName:find("barrier") and not pName:find("sawhorse") and not pName:find("jersey") and not pName:find("blocker") then
 			return true
 		end
 	end
 
-	-- 2. Ancestor indicates road, track, plot, stages, or exit
+	-- 2. Ancestor indicates road, street, highway, ramp, track, bridge
 	local parent = part.Parent
 	local parentName = parent and parent.Name:lower() or ""
 	local m = part:FindFirstAncestorOfClass("Model")
@@ -832,23 +834,23 @@ local function isRoadOrFloor(part, groundY)
 	if ancestorName:find("road") or ancestorName:find("track") or ancestorName:find("floor")
 		or ancestorName:find("ramp") or ancestorName:find("bridge") or ancestorName:find("plot")
 		or ancestorName:find("driveway") or ancestorName:find("exit") or ancestorName:find("ground")
-		or ancestorName:find("street") or ancestorName:find("highway") or ancestorName:find("stages") then
-		if (s.Y <= 6 or math.abs(part.CFrame.UpVector.Y) > 0.25) and (s.X * s.Z >= 25) then
+		or ancestorName:find("street") or ancestorName:find("highway") or ancestorName:find("asphalt") then
+		if minHoriz >= 8 then
 			return true
 		end
 	end
 
-	-- 3. Any Flat Driving Surface / Road Slab (Thickness <= 6, Horizontal area >= 50)
-	local isHorizontal = math.abs(part.CFrame.UpVector.Y) > 0.25
-	if isHorizontal and s.Y <= 6 then
-		if (s.X * s.Z >= 50) or (math.max(s.X, s.Z) >= 10 and math.min(s.X, s.Z) >= 4) then
+	-- 3. Any Large Driving Surface / Highway Slab (Width >= 14, Length >= 20)
+	-- Road slabs are wide in both dimensions. Barricades/jersey blocks are narrow (width 1-5 studs).
+	if minHoriz >= 14 and maxHoriz >= 20 then
+		if math.abs(part.CFrame.UpVector.Y) > 0.25 then
 			return true
 		end
 	end
 
-	-- 4. Part whose top is at or below ground level (actual driving surface beneath wheels)
+	-- 4. Driving surface directly beneath wheels
 	local _, hy = extents(part)
-	if groundY and (part.Position.Y + hy <= groundY + 1.2) and (s.X * s.Z >= 16) then
+	if groundY and (part.Position.Y + hy <= groundY + 1.2) and minHoriz >= 10 then
 		return true
 	end
 
@@ -858,8 +860,16 @@ end
 local function isExplicitObstacle(part)
 	if not part or not part:IsA("BasePart") then return false end
 	local pName = part.Name:lower()
+	local s = part.Size
+	local minHoriz = math.min(s.X, s.Z)
+	local maxHoriz = math.max(s.X, s.Z)
 
-	-- NEVER an obstacle if named after road, ramp, floor, bridge, street, exit, driveway, asphalt
+	-- Wide road slabs (min >= 14, max >= 20) are NEVER obstacles!
+	if minHoriz >= 14 and maxHoriz >= 20 then
+		return false
+	end
+
+	-- If named after road, ramp, floor, bridge, street, exit, driveway, asphalt -> NEVER an obstacle!
 	if pName:find("road") or pName:find("floor") or pName:find("ramp") 
 		or pName:find("track") or pName:find("bridge") or pName:find("exit")
 		or pName:find("entrance") or pName:find("street") or pName:find("highway")
@@ -877,13 +887,13 @@ local function isExplicitObstacle(part)
 		or pName:find("spike") or pName:find("crane") or pName:find("scaffold")
 		or pName:find("barrel") or pName:find("crate") or pName:find("tree")
 		or pName:find("log") or pName:find("wreck") or pName:find("trash")
-		or pName:find("hazard") or pName:find("obstacle")
+		or pName:find("hazard") or pName:find("obstacle") or pName:find("concrete")
 
 	if isPartHazard then
 		return true
 	end
 
-	-- 2. Hazard keywords on the parent Model (must be specific hazard model)
+	-- 2. Hazard keywords on the parent Model (must be narrow obstacle size)
 	local m = part:FindFirstAncestorOfClass("Model")
 	local mName = m and m.Name:lower() or ""
 	local pParentName = part.Parent and part.Parent.Name:lower() or ""
@@ -892,11 +902,10 @@ local function isExplicitObstacle(part)
 		or modelCheck:find("jersey") or modelCheck:find("sawhorse") or modelCheck:find("roadblock")
 		or modelCheck:find("rock") or modelCheck:find("boulder") or modelCheck:find("debris")
 		or modelCheck:find("crane") or modelCheck:find("scaffold") or modelCheck:find("obstacle")
+		or modelCheck:find("construction")
 
 	if isModelHazard then
-		local s = part.Size
-		local isWideSlab = (s.X * s.Z >= 80) and (s.Y <= 4)
-		if not isWideSlab then
+		if minHoriz <= 10 then
 			return true
 		end
 	end
@@ -952,6 +961,12 @@ local function ghostPart(p)
 	if not p or not p:IsA("BasePart") then return end
 	if not p.Parent then return end
 
+	-- Fail-safe: NEVER ghost a wide road slab!
+	local s = p.Size
+	if math.min(s.X, s.Z) >= 14 and math.max(s.X, s.Z) >= 20 then
+		return
+	end
+
 	if not originalCFrames[p] then
 		originalCFrames[p] = p.CFrame
 		originalTransparency[p] = p.Transparency
@@ -966,7 +981,7 @@ local function ghostPart(p)
 	if CONFIG.deleteObstacles then
 		pcall(function()
 			p.Transparency = 1
-			-- Lift +300 Y into the sky (never triggers FallenPartsDestroyHeight -500 and prevents game's void-respawner)
+			-- Lift +300 Y into the sky
 			local orig = originalCFrames[p] or p.CFrame
 			p.CFrame = orig + Vector3.new(0, 300, 0)
 		end)
@@ -1209,7 +1224,8 @@ local function doRun(manual)
 			for _, p in ipairs(car:GetDescendants()) do
 				if p:IsA("BasePart") then
 					local pn = p.Name:lower()
-					local isWheel = pn:find("wheel") or pn:find("tire")
+					local parentName = p.Parent and p.Parent.Name:lower() or ""
+					local isWheel = pn:find("wheel") or pn:find("tire") or parentName:find("wheel") or parentName:find("tire")
 					if not isWheel and p.CanCollide then
 						p.CanCollide = false
 					end
@@ -1439,14 +1455,15 @@ local function doRun(manual)
 		if CONFIG.autoHop and (os.clock() - t0 > 1.2) then
 			if lastP and math.abs(along - lastP) < 0.35 then
 				stallTicks = (stallTicks or 0) + 1
-				if stallTicks >= 8 then -- Stalled for ~0.15s
+				if stallTicks >= 6 then -- Stalled for ~0.1s
 					pcall(function()
-						-- 1. Lift car up and nudge forward past lip/wall
-						pp.CFrame = pp.CFrame + Vector3.new(0, 7.0, 0) + moveDir * 8
+						-- 1. Lift car up (+8 studs) and boost forward (+12 studs)
+						local hopDir = axis
+						pp.CFrame = pp.CFrame + Vector3.new(0, 8.0, 0) + hopDir * 12
 						-- 2. Powerful upward + forward impulse
-						pp.AssemblyLinearVelocity = Vector3.new(0, 42, 0) + moveDir * 85
+						pp.AssemblyLinearVelocity = Vector3.new(0, 45, 0) + hopDir * 85
 						-- 3. Clear any obstacle near the bumper immediately
-						local bumpCenter = pp.Position + axis * 20
+						local bumpCenter = pp.Position + axis * 15
 						for _, p in ipairs(workspace:GetPartBoundsInRadius(bumpCenter, 30)) do
 							if isObstacle(p, lastGround) then
 								ghostPart(p)
@@ -1460,10 +1477,6 @@ local function doRun(manual)
 			end
 		end
 
-		if lastP and along < lastP - 5 then
-			snaps = snaps + 1
-			onSnap(along, cur)
-		end
 		lastP = along
 	end)
 
