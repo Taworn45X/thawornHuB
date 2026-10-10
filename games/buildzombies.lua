@@ -804,9 +804,9 @@ local function isRoadOrFloor(part, groundY)
 	if part:IsA("Terrain") then return true end
 
 	local pName = part.Name:lower()
-	local s = part.Size
-	local minHoriz = math.min(s.X, s.Z)
-	local maxHoriz = math.max(s.X, s.Z)
+	local hx, hy, hz = extents(part)
+	local wHoriz = math.min(hx, hz) * 2
+	local lHoriz = math.max(hx, hz) * 2
 
 	-- 1. Pure road keywords on part name
 	local isPureRoad = pName:find("road") or pName:find("floor") or pName:find("track") 
@@ -835,23 +835,23 @@ local function isRoadOrFloor(part, groundY)
 		or ancestorName:find("ramp") or ancestorName:find("bridge") or ancestorName:find("plot")
 		or ancestorName:find("driveway") or ancestorName:find("exit") or ancestorName:find("ground")
 		or ancestorName:find("street") or ancestorName:find("highway") or ancestorName:find("asphalt") then
-		if minHoriz >= 8 then
+		if wHoriz >= 6 or lHoriz >= 12 then
 			return true
 		end
 	end
 
-	-- 3. Any Large Driving Surface / Highway Slab (Width >= 14, Length >= 20)
-	-- Road slabs are wide in both dimensions. Barricades/jersey blocks are narrow (width 1-5 studs).
-	if minHoriz >= 14 and maxHoriz >= 20 then
-		if math.abs(part.CFrame.UpVector.Y) > 0.25 then
+	-- 3. Any Large Driving Surface / Highway Slab in World Space (Width >= 8, Length >= 14)
+	if (wHoriz >= 8 and lHoriz >= 14) or (lHoriz >= 20 and hy <= 3.0) then
+		if math.abs(part.CFrame.UpVector.Y) > 0.20 then
 			return true
 		end
 	end
 
 	-- 4. Driving surface directly beneath wheels
-	local _, hy = extents(part)
-	if groundY and (part.Position.Y + hy <= groundY + 1.2) and minHoriz >= 10 then
-		return true
+	if groundY and (part.Position.Y + hy <= groundY + 1.5) then
+		if wHoriz >= 6 or lHoriz >= 10 then
+			return true
+		end
 	end
 
 	return false
@@ -860,12 +860,12 @@ end
 local function isExplicitObstacle(part)
 	if not part or not part:IsA("BasePart") then return false end
 	local pName = part.Name:lower()
-	local s = part.Size
-	local minHoriz = math.min(s.X, s.Z)
-	local maxHoriz = math.max(s.X, s.Z)
+	local hx, hy, hz = extents(part)
+	local wHoriz = math.min(hx, hz) * 2
+	local lHoriz = math.max(hx, hz) * 2
 
-	-- Wide road slabs (min >= 14, max >= 20) are NEVER obstacles!
-	if minHoriz >= 14 and maxHoriz >= 20 then
+	-- Wide road slabs (width >= 8, length >= 14, or flat slab >= 20) are NEVER obstacles!
+	if (wHoriz >= 8 and lHoriz >= 14) or (lHoriz >= 20 and hy <= 3.0) then
 		return false
 	end
 
@@ -878,7 +878,7 @@ local function isExplicitObstacle(part)
 		return false
 	end
 
-	-- 1. Hazard keywords on the part itself
+	-- 1. Hazard keywords on the part itself (Note: never treat raw "concrete" as hazard; roads are concrete!)
 	local isPartHazard = pName:find("barricade") or pName:find("barrier") 
 		or pName:find("jersey") or pName:find("sawhorse") or pName:find("detour")
 		or pName:find("roadblock") or pName:find("blocker") or pName:find("traffic_cone")
@@ -887,7 +887,8 @@ local function isExplicitObstacle(part)
 		or pName:find("spike") or pName:find("crane") or pName:find("scaffold")
 		or pName:find("barrel") or pName:find("crate") or pName:find("tree")
 		or pName:find("log") or pName:find("wreck") or pName:find("trash")
-		or pName:find("hazard") or pName:find("obstacle") or pName:find("concrete")
+		or pName:find("hazard") or pName:find("obstacle")
+		or pName:find("concrete_barrier") or pName:find("concrete_divider") or pName:find("concrete_block")
 
 	if isPartHazard then
 		return true
@@ -905,7 +906,7 @@ local function isExplicitObstacle(part)
 		or modelCheck:find("construction")
 
 	if isModelHazard then
-		if minHoriz <= 10 then
+		if wHoriz <= 10 then
 			return true
 		end
 	end
@@ -961,9 +962,11 @@ local function ghostPart(p)
 	if not p or not p:IsA("BasePart") then return end
 	if not p.Parent then return end
 
-	-- Fail-safe: NEVER ghost a wide road slab!
-	local s = p.Size
-	if math.min(s.X, s.Z) >= 14 and math.max(s.X, s.Z) >= 20 then
+	-- Fail-safe: NEVER ghost a driving road slab or ground surface!
+	local hx, hy, hz = extents(p)
+	local wHoriz = math.min(hx, hz) * 2
+	local lHoriz = math.max(hx, hz) * 2
+	if (wHoriz >= 8 and lHoriz >= 14) or (lHoriz >= 20 and hy <= 3.0) then
 		return
 	end
 
@@ -1024,8 +1027,15 @@ end
 local function ghostAround(pp, axis, groundY)
 	if not CONFIG.ghostObstacles then return end
 	local myCarModel = myCar()
-	local center = pp.Position + axis * 42 + Vector3.new(0, 4, 0)
-	local box = CFrame.lookAt(center, center + axis)
+	local flatAxis = Vector3.new(axis.X, 0, axis.Z).Unit
+	local refGround = groundY or (pp.Position.Y - 2.5)
+
+	-- Elevate scan box strictly ABOVE the road surface:
+	-- Box height 12 studs; bottom sits at refGround + 1.2 studs (completely clears road!)
+	local boxH = 12
+	local centerY = refGround + 1.2 + (boxH / 2)
+	local center = Vector3.new(pp.Position.X, centerY, pp.Position.Z) + flatAxis * 38
+	local box = CFrame.lookAt(center, center + flatAxis)
 
 	local params = OverlapParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
@@ -1034,8 +1044,8 @@ local function ghostAround(pp, axis, groundY)
 	if myCarModel then table.insert(excludes, myCarModel) end
 	params.FilterDescendantsInstances = excludes
 
-	for _, p in ipairs(workspace:GetPartBoundsInBox(box, Vector3.new(38, 16, 85), params)) do
-		if isObstacle(p, groundY) then
+	for _, p in ipairs(workspace:GetPartBoundsInBox(box, Vector3.new(34, boxH, 75), params)) do
+		if isObstacle(p, refGround) then
 			ghostPart(p)
 		end
 	end
@@ -1331,12 +1341,14 @@ local function doRun(manual)
 			centerZ = rawOrigin.Z
 		end
 
-		-- Once safely on the open road: gently align to road center
+		-- Once safely on the open road: gently align to road center without dropping or nose plunge
 		pcall(function()
 			local curCF = car:GetPivot()
-			local targetPos = Vector3.new(curCF.Position.X, curCF.Position.Y + 4.5, centerZ)
-			car:PivotTo(CFrame.lookAt(targetPos, targetPos + axis))
-			pp.AssemblyLinearVelocity = axis * 60 + Vector3.new(0, 5, 0)
+			local flatAxis = Vector3.new(axis.X, 0, axis.Z).Unit
+			local targetPos = Vector3.new(curCF.Position.X, curCF.Position.Y + 0.3, centerZ)
+			car:PivotTo(CFrame.lookAt(targetPos, targetPos + flatAxis))
+			local curVel = pp.AssemblyLinearVelocity
+			pp.AssemblyLinearVelocity = flatAxis * 65 + Vector3.new(0, math.clamp(curVel.Y, -1, 1), 0)
 		end)
 	end
 	origin = Vector3.new(pp.Position.X, pp.Position.Y, centerZ)
@@ -1348,9 +1360,12 @@ local function doRun(manual)
 	local targetLat = CONFIG.laneOffset or -22
 	local stallTicks = 0
 	local driving = true
-	local lastGround = pp.Position.Y
 
 	refreshRayFilter()
+	local initialRay = workspace:Raycast(pp.Position + Vector3.new(0, 2, 0), Vector3.new(0, -25, 0), rayParams)
+	local lastGround = initialRay and initialRay.Position.Y or (pp.Position.Y - 2.5)
+	if initialRay and initialRay.Instance then activeGroundParts[initialRay.Instance] = true end
+
 	task.spawn(function()
 		while driving and pp.Parent do
 			pcall(function()
@@ -1383,10 +1398,15 @@ local function doRun(manual)
 		if not driving or not pp.Parent then return end
 		if not CONFIG.ghostObstacles then return end
 		pcall(function()
-			local bCenter = pp.Position + axis * 25 + Vector3.new(0, 3, 0)
-			local bCF = CFrame.lookAt(bCenter, bCenter + axis)
-			for _, p in ipairs(workspace:GetPartBoundsInBox(bCF, Vector3.new(35, 25, 60), bumperParams)) do
-				if isObstacle(p, lastGround) then
+			local flatAxis = Vector3.new(axis.X, 0, axis.Z).Unit
+			local refGround = lastGround or (pp.Position.Y - 2.5)
+			-- Elevate box strictly above road level:
+			local boxH = 10
+			local centerY = refGround + 1.2 + (boxH / 2)
+			local bCenter = Vector3.new(pp.Position.X, centerY, pp.Position.Z) + flatAxis * 20
+			local bCF = CFrame.lookAt(bCenter, bCenter + flatAxis)
+			for _, p in ipairs(workspace:GetPartBoundsInBox(bCF, Vector3.new(30, boxH, 45), bumperParams)) do
+				if isObstacle(p, refGround) then
 					ghostPart(p)
 				end
 			end
@@ -1848,14 +1868,16 @@ FarmTab:CreateButton({
 			local distFromOrigin = rawOrigin and (pp.Position - rawOrigin):Dot(axis) or 0
 			local isAtPlot = distFromOrigin < 75 or (car:GetAttribute("ValidatedDistance") or 0) == 0
 
-			-- If at plot: lift extra high (+18 studs) and push forward (+55 studs) over event booth directly onto road!
-			local liftHeight = isAtPlot and 18.0 or 4.5
+			-- If at plot: lift high (+18 studs) and push forward (+55 studs) over event booth directly onto road!
+			-- If already on road: lateral slide with only +0.3 studs to prevent nose dive!
+			local liftHeight = isAtPlot and 18.0 or 0.3
 			local forwardNudge = isAtPlot and (axis * 55) or Vector3.new(0, 0, 0)
 			local targetPos = Vector3.new(curCF.Position.X, curCF.Position.Y + liftHeight, centerZ) + forwardNudge
+			local flatAxis = Vector3.new(axis.X, 0, axis.Z).Unit
 
 			pcall(function()
-				car:PivotTo(CFrame.lookAt(targetPos, targetPos + axis))
-				pp.AssemblyLinearVelocity = axis * 55 + Vector3.new(0, 5, 0)
+				car:PivotTo(CFrame.lookAt(targetPos, targetPos + flatAxis))
+				pp.AssemblyLinearVelocity = flatAxis * 55 + Vector3.new(0, isAtPlot and 5 or 0, 0)
 			end)
 			Rayfield:Notify({
 				Title = "thawornHuB",
