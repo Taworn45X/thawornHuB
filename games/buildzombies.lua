@@ -802,31 +802,29 @@ local function isExplicitObstacle(part)
 	local mName = m and m.Name:lower() or ""
 	local pParentName = part.Parent and part.Parent.Name:lower() or ""
 
+	-- Protection: If named road, ramp, floor, exit, plot, bridge, etc. -> NEVER an obstacle!
+	if pName:find("road") or pName:find("ramp") or pName:find("floor")
+		or pName:find("track") or pName:find("bridge") or pName:find("exit")
+		or pName:find("driveway") or pName:find("plot") or pName:find("ground")
+		or pName:find("start") or pName:find("street") or pName:find("path") then
+		return false
+	end
+
+	-- Blue pond water detection (Pond in the middle of road at ~952)
+	if part.Color.B > 0.6 and part.Color.B > (part.Color.R + 0.15) and part.Color.B > (part.Color.G + 0.15) then
+		return true
+	end
+
+	-- Explicit obstacle hazards ONLY (No generic 'block' or 'concrete' / 'cobblestone' keywords)
 	local check = pName .. " " .. mName .. " " .. pParentName
 	if check:find("rock") or check:find("stone") or check:find("boulder")
 		or check:find("wall") or check:find("barrier") or check:find("barricade")
 		or check:find("fence") or check:find("pole") or check:find("pillar")
-		or check:find("column") or check:find("post") or check:find("hump")
-		or check:find("spike") or check:find("debris") or check:find("rubble")
-		or check:find("prop") or check:find("barrel") or check:find("crate")
+		or check:find("column") or check:find("spike") or check:find("debris")
+		or check:find("rubble") or check:find("barrel") or check:find("crate")
 		or check:find("tree") or check:find("log") or check:find("wreck")
 		or check:find("water") or check:find("pool") or check:find("pond")
-		or check:find("lake") or check:find("rim") or check:find("cliff")
-		or check:find("border") or check:find("ledge") or check:find("curb")
-		or (check:find("block") and not check:find("base")) then
-		return true
-	end
-
-	-- Material-based detection (slate/rock/concrete/cobblestone blocks on track)
-	local mat = part.Material
-	if mat == Enum.Material.Slate or mat == Enum.Material.Rock or mat == Enum.Material.Cobblestone or mat == Enum.Material.Concrete then
-		if part.Size.Y >= 1.0 and part.Size.X < 90 and part.Size.Z < 90 then
-			return true
-		end
-	end
-
-	-- Blue pond water detection
-	if part.Color.B > 0.6 and part.Color.B > (part.Color.R + 0.15) and part.Color.B > (part.Color.G + 0.15) then
+		or check:find("lake") then
 		return true
 	end
 
@@ -836,50 +834,50 @@ end
 local activeGroundParts = {}
 local function isRoadOrFloor(part, groundY)
 	if not part or not part:IsA("BasePart") then return false end
-	if isExplicitObstacle(part) then return false end
 	if activeGroundParts[part] then return true end
 
 	local pName = part.Name:lower()
 	local s = part.Size
-	local _, hy = extents(part)
 
-	-- If groundY is known, any horizontal part whose top surface is elevated > 1.3 studs above road is an obstacle!
-	if groundY and (part.Position.Y + hy > groundY + 1.3) then
-		-- Only sloped ramps are allowed to rise above groundY
-		local isSlopedRamp = math.abs(part.CFrame.UpVector.Y) < 0.96 and (pName:find("ramp") or pName:find("road") or pName:find("track") or pName:find("bridge"))
-		if not isSlopedRamp then
-			return false
+	-- 1. Explicit Road, Floor, Exit, Ramp, Track, Plot keywords (Absolute Immunity)
+	if pName:find("road") or pName:find("floor") or pName:find("track") 
+		or pName:find("runway") or pName:find("ground") or pName:find("ramp") 
+		or pName:find("street") or pName:find("start") or pName:find("exit")
+		or pName:find("entrance") or pName:find("driveway") or pName:find("plot")
+		or pName:find("bridge") or pName:find("path") or pName:find("checkered")
+		or pName:find("finish") or pName:find("line") or pName:find("plank")
+		or pName:find("baseplate") or pName:find("terrain") or pName:find("grass")
+		or pName:find("lane") or pName:find("highway") or pName:find("surface") then
+		return true
+	end
+
+	-- 2. Ancestor indicates road, track, plot, or exit
+	local parent = part.Parent
+	local parentName = parent and parent.Name:lower() or ""
+	if parentName:find("road") or parentName:find("track") or parentName:find("floor")
+		or parentName:find("ramp") or parentName:find("bridge") or parentName:find("plot")
+		or parentName:find("driveway") or parentName:find("exit") or parentName:find("ground") then
+		if s.Y <= 8 and (s.X >= 8 or s.Z >= 8 or math.max(s.X, s.Z) >= 12) then
+			return true
 		end
 	end
 
-	-- 1. Giant horizontal road slabs
-	if (s.X > 70 or s.Z > 70) and s.Y <= 8 then
-		return true
+	-- 3. Any Flat Driving Surface / Road Slab (Thickness <= 8, Horizontal extent >= 15)
+	local isHorizontal = math.abs(part.CFrame.UpVector.Y) > 0.35 -- flat or sloped ramp up to 70 deg
+	if isHorizontal and s.Y <= 8 then
+		if (s.X >= 10 and s.Z >= 10) or math.max(s.X, s.Z) >= 16 then
+			return true
+		end
 	end
 
-	-- 2. Tilted ramp planks / bridges
-	if math.max(s.X, s.Y, s.Z) > 90 and math.min(s.X, s.Y, s.Z) <= 6 then
-		return true
-	end
-
-	-- 3. Baseplate / Terrain / Grass
-	if part:IsA("Terrain") or pName:find("baseplate") or pName:find("terrain") or pName:find("grass") then
-		return true
-	end
-
-	-- 4. Flat plates with road/floor/track/ramp/runway/stage/start/finish/line/checkered/plank/path names
-	if (pName:find("road") or pName:find("floor") or pName:find("track") 
-		or pName:find("runway") or pName:find("ground") or pName:find("ramp") 
-		or pName:find("street") or pName:find("start")
-		or pName:find("bridge") or pName:find("path") or pName:find("checkered")
-		or pName:find("finish") or pName:find("line") or pName:find("plank")) and s.Y <= 8 then
-		return true
-	end
-
-	-- 5. Part whose top is AT OR BELOW ground level (actual surface beneath wheels)
+	-- 4. Part whose top is at or below ground level
+	local _, hy = extents(part)
 	if groundY and (part.Position.Y + hy <= groundY + 1.2) then
 		return true
 	end
+
+	-- 5. Terrain is always ground
+	if part:IsA("Terrain") then return true end
 
 	return false
 end
@@ -896,27 +894,22 @@ local function isObstacle(p, groundY)
 	local car = myCar()
 	if car and p:IsDescendantOf(car) then return false end
 
-	-- Exclude plot floor / baseplate
+	-- Exclude plot floor / baseplate / workshop
 	local plot = myPlot()
 	if plot then
-		if p == plot or p.Name:lower():find("base") or p.Name:lower():find("grid") then
+		if p == plot or p:IsDescendantOf(plot) or p.Name:lower():find("base") or p.Name:lower():find("grid") then
 			return false
 		end
 	end
 
-	-- 1. Explicit obstacle keywords & materials
-	if isExplicitObstacle(p) then
-		return true
-	end
-
-	-- 2. If recognized as road or floor: NOT an obstacle!
+	-- 1. ABSOLUTE ROAD / FLOOR / RAMP IMMUNITY:
+	-- If it is a road, floor, ramp, plot, or exit: NEVER DELETE / GHOST!
 	if isRoadOrFloor(p, groundY) then
 		return false
 	end
 
-	-- 3. If sticking up above ground level on the road: IT IS AN OBSTACLE!
-	local _, hy = extents(p)
-	if groundY and (p.Position.Y + hy > groundY + 1.2) then
+	-- 2. Explicit obstacle hazard check (Rocks, Walls, Fences, Pond water)
+	if isExplicitObstacle(p) then
 		return true
 	end
 
@@ -1011,7 +1004,7 @@ local function clearAllStageObstacles()
 		or workspace:FindFirstChild("Stages") 
 		or workspace
 	for _, p in ipairs(stages:GetDescendants()) do
-		if p:IsA("BasePart") and isExplicitObstacle(p) and not isZombie(p) then
+		if p:IsA("BasePart") and isExplicitObstacle(p) and not isRoadOrFloor(p) and not isZombie(p) then
 			ghostPart(p)
 			count = count + 1
 		end
