@@ -80,6 +80,8 @@ local CONFIG = {
 	ghostObstacles = true,   -- rocks/walls in front of the bumper lose collision (local)
 	deleteObstacles= true,   -- true deletion/hiding of obstacles (CFrame = 0, -10000, 0 / transparency = 1)
 	centerOnStart  = true,   -- lift car and align to road center on spawn
+	laneOffset     = -22,    -- studs lateral offset (negative = shift LEFT towards arrow ramps)
+	autoHop        = true,   -- hop/lift impulse when car progress stalls on bumps/lips
 	endOnStall   = true,   -- end the run once the distance stops growing
 	stallSeconds = 3,
 	zoneData     = "",     -- learned "at:spd,at:spd" speed zones; a STRING because
@@ -797,48 +799,68 @@ local function isZombie(p)
 	return false
 end
 
+local function isExplicitObstacle(part)
+	if not part or not part:IsA("BasePart") then return false end
+	local pName = part.Name:lower()
+	local m = part:FindFirstAncestorOfClass("Model")
+	local mName = m and m.Name:lower() or ""
+	local pParentName = part.Parent and part.Parent.Name:lower() or ""
+
+	local check = pName .. " " .. mName .. " " .. pParentName
+	return check:find("rock") ~= nil or check:find("stone") ~= nil or check:find("boulder") ~= nil
+		or check:find("wall") ~= nil or check:find("barrier") ~= nil or check:find("barricade") ~= nil
+		or check:find("fence") ~= nil or check:find("pole") ~= nil or check:find("pillar") ~= nil
+		or check:find("column") ~= nil or check:find("post") ~= nil or check:find("hump") ~= nil
+		or check:find("spike") ~= nil or check:find("debris") ~= nil or check:find("rubble") ~= nil
+		or check:find("prop") ~= nil or check:find("barrel") ~= nil or check:find("crate") ~= nil
+		or check:find("tree") ~= nil or check:find("log") ~= nil or check:find("wreck") ~= nil
+		or check:find("water") ~= nil or check:find("pool") ~= nil or check:find("pond") ~= nil
+		or check:find("lake") ~= nil or check:find("rim") ~= nil or check:find("cliff") ~= nil
+		or check:find("border") ~= nil or check:find("ledge") ~= nil
+		or (check:find("block") ~= nil and check:find("base") == nil)
+end
+
 local activeGroundParts = {}
 local function isRoadOrFloor(part, groundY)
 	if not part or not part:IsA("BasePart") then return false end
+	if isExplicitObstacle(part) then return false end
 	if activeGroundParts[part] then return true end
 
 	local pName = part.Name:lower()
-
-	-- Obstacle keywords MUST NEVER be treated as road, even if under a Road folder!
-	if pName:find("rock") or pName:find("wall") or pName:find("barrier") 
-		or pName:find("obstacle") or pName:find("debris") or pName:find("prop")
-		or pName:find("fence") or pName:find("pole") or pName:find("pillar")
-		or pName:find("boulder") or pName:find("hump") or pName:find("stair")
-		or pName:find("spike") or pName:find("wreck") or pName:find("cone")
-		or (pName:find("block") and not pName:find("base")) then
-		return false
-	end
-
 	local s = part.Size
 
-	-- 1. Giant horizontal road slabs (e.g. 375 x 2 x 948 in Stage_2)
-	if (s.X > 150 or s.Z > 150) and s.Y <= 6 then
+	-- 1. Giant horizontal road slabs
+	if (s.X > 70 or s.Z > 70) and s.Y <= 8 then
 		return true
 	end
 
-	-- 2. Long tilted ramp planks (e.g. 6 x 1 x 393 start ramp)
-	if math.max(s.X, s.Y, s.Z) > 180 and math.min(s.X, s.Y, s.Z) <= 4 then
+	-- 2. Tilted ramp planks / bridges
+	if math.max(s.X, s.Y, s.Z) > 90 and math.min(s.X, s.Y, s.Z) <= 6 then
 		return true
 	end
 
-	-- 3. Baseplate / Terrain
-	if part:IsA("Terrain") or pName == "baseplate" then
+	-- 3. Baseplate / Terrain / Grass
+	if part:IsA("Terrain") or pName:find("baseplate") or pName:find("terrain") or pName:find("grass") then
 		return true
 	end
 
-	-- 4. Flat road slabs with road/floor/track/ramp names (s.Y <= 8)
-	if (pName:find("road") or pName:find("floor") or pName:find("track") or pName:find("runway") or pName:find("ground") or pName:find("ramp") or pName:find("street")) and s.Y <= 8 then
+	-- 4. Flat plates with road/floor/track/ramp/runway/stage/start/finish/line/checkered/plank/path names
+	if (pName:find("road") or pName:find("floor") or pName:find("track") 
+		or pName:find("runway") or pName:find("ground") or pName:find("ramp") 
+		or pName:find("street") or pName:find("start") or pName:find("stage")
+		or pName:find("bridge") or pName:find("path") or pName:find("checkered")
+		or pName:find("finish") or pName:find("line") or pName:find("plank")) and s.Y <= 12 then
 		return true
 	end
 
 	-- 5. Part whose top is AT OR BELOW ground level (actual surface beneath wheels)
 	local _, hy = extents(part)
-	if groundY and (part.Position.Y + hy <= groundY + 1.5) then
+	if groundY and (part.Position.Y + hy <= groundY + 1.2) then
+		return true
+	end
+
+	-- 6. Generic wide flat part (e.g. Size 20x2x20 plate) that is not an obstacle
+	if s.X >= 20 and s.Z >= 20 and s.Y <= 6 then
 		return true
 	end
 
@@ -849,7 +871,6 @@ local function isObstacle(p, groundY)
 	if not p or not p:IsA("BasePart") then return false end
 	if not p.Parent then return false end
 	if isZombie(p) then return false end
-	if isRoadOrFloor(p, groundY) then return false end
 
 	-- Exclude local player character
 	if plr.Character and p:IsDescendantOf(plr.Character) then return false end
@@ -866,7 +887,23 @@ local function isObstacle(p, groundY)
 		end
 	end
 
-	return true
+	-- 1. Explicit obstacle keywords
+	if isExplicitObstacle(p) then
+		return true
+	end
+
+	-- 2. If recognized as road or floor: NOT an obstacle!
+	if isRoadOrFloor(p, groundY) then
+		return false
+	end
+
+	-- 3. If within close proximity during drive, check if it sticks up tall above ground level
+	local _, hy = extents(p)
+	if groundY and (p.Position.Y + hy > groundY + 1.8) and (p.Size.Y > 2.0 or p.Position.Y > groundY + 1.5) then
+		return true
+	end
+
+	return false
 end
 
 local originalCFrames = {}
@@ -953,13 +990,11 @@ end
 
 local function clearAllStageObstacles()
 	local count = 0
-	local car = myCar()
-	local groundY = (car and car.PrimaryPart and car.PrimaryPart.Position.Y) or 90
 	local stages = (workspace:FindFirstChild("Game") and workspace.Game:FindFirstChild("Stages")) 
 		or workspace:FindFirstChild("Stages") 
 		or workspace
 	for _, p in ipairs(stages:GetDescendants()) do
-		if isObstacle(p, groundY) then
+		if p:IsA("BasePart") and isExplicitObstacle(p) and not isZombie(p) then
 			ghostPart(p)
 			count = count + 1
 		end
@@ -1170,7 +1205,8 @@ local function doRun(manual)
 
 	local snaps, lastP = 0, nil
 	local bestBefore = STATE.bestDist
-	local targetLat = 0
+	local targetLat = CONFIG.laneOffset or -22
+	local stallTicks = 0
 	local driving = true
 	local lastGround = pp.Position.Y
 
@@ -1255,9 +1291,27 @@ local function doRun(manual)
 		if not hum then return end
 		local rel = pp.Position - origin
 		local along = rel:Dot(axis)
-		local err = targetLat - rel:Dot(side)
+		local currentTargetLat = CONFIG.laneOffset or targetLat or -22
+		local err = currentTargetLat - rel:Dot(side)
 		local k = math.clamp(err * 0.02, -0.5, 0.5)
-		hum:Move((axis + side * k).Unit, false)
+		local moveDir = (axis + side * k).Unit
+		hum:Move(moveDir, false)
+
+		-- Anti-Stuck Hop Engine: If car progress stalls on rock rim / obstacle lip
+		if CONFIG.autoHop and os.clock() - t0 > 1.5 then
+			if lastP and math.abs(along - lastP) < 0.25 then
+				stallTicks = (stallTicks or 0) + 1
+				if stallTicks >= 12 then -- stalled for ~0.2s
+					pcall(function()
+						pp.AssemblyLinearVelocity = Vector3.new(0, 32, 0) + moveDir * 50
+					end)
+					stallTicks = 0
+				end
+			else
+				stallTicks = 0
+			end
+		end
+
 		if lastP and along < lastP - 5 then
 			snaps = snaps + 1
 			onSnap(along, cur)
@@ -1584,6 +1638,27 @@ FarmTab:CreateToggle({
 	Flag = "CenterOnStart",
 	Callback = function(val)
 		CONFIG.centerOnStart = val
+	end,
+})
+
+FarmTab:CreateSlider({
+	Name = "Lane Shift (เยิบซ้าย < 0 / เยิบขวา > 0)",
+	Range = {-50, 50},
+	Increment = 2,
+	Suffix = " studs",
+	CurrentValue = CONFIG.laneOffset,
+	Flag = "LaneOffset",
+	Callback = function(val)
+		CONFIG.laneOffset = val
+	end,
+})
+
+FarmTab:CreateToggle({
+	Name = "Auto Hop Unstuck (กระโดดข้ามขอบหินเมื่อติด)",
+	CurrentValue = CONFIG.autoHop,
+	Flag = "AutoHop",
+	Callback = function(val)
+		CONFIG.autoHop = val
 	end,
 })
 
