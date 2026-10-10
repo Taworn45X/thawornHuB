@@ -764,56 +764,101 @@ local function extents(part)
 	return ext(Vector3.xAxis), ext(Vector3.yAxis), ext(Vector3.zAxis)
 end
 
--- What loses its collision: everything in the stage geometry that is THICK
--- (4+ studs tall) and narrow in at least one direction. What stays solid: the
--- stage floor slabs (thin - 375 x 2 x 948 at y 91 in Stage_2), thin ramp
--- plates, and road segments large both ways (a 84 -> 94 step at ~1000 studs;
--- ghosting that one dropped the car through the world to y -346).
--- Measured on the way here: a sweep that ghosted only what was in front of the
--- bumper got past the rock pile at 2677 but then wedged itself half-inside the
--- road hump at 2333, because some hump blocks were ghosted and their neighbours
--- were not. Doing the whole stage the same way is what makes it consistent.
--- Floor is thin, or large in BOTH horizontal directions. The road hump at
--- ~2360 is a wall 363 long but only 11 thick and 10 tall across the whole road;
--- a "large = floor" rule kept it solid while its neighbours were ghosted, and
--- the car wedged against it. A long, narrow, thick part is a wall.
--- Small pieces go too, however thin: the hump's staircase is 10x1x11 plates
--- at 95..102 that sat on the thick blocks, and once those were ghosted the
--- plates hung in the air at bumper height and stopped the car at 2330.
--- Thickness is the part's OWN smallest dimension, not its world height: the
--- start ramp is 6x1x393 planks tilted downhill, whose world height reads as
--- "thick" - ghosting them holed the ramp and the car stuck at 92 studs.
-local function isObstacle(part)
-	local hx, _, hz = extents(part)
-	local s = part.Size
-	if math.max(hx, hz) * 2 < 60 then return true end        -- small piece
-	if math.min(s.X, s.Y, s.Z) < 4 then return false end     -- long plank / slab
-	if math.min(hx, hz) * 2 > 60 then return false end       -- big both ways
-	return true                                              -- thick, narrow: wall
+-- ==================== Full Obstacle Ghosting Engine ====================
+-- Rule: ALL obstacles (rocks, walls, fences, pillars, barricades, other cars)
+-- pass through completely EXCEPT Zombies! Zombies stay solid to crush & earn cash.
+-- Road slabs, ramps, and terrain below wheels are strictly preserved so car never drops.
+
+local function isZombie(p)
+	if not p or not p.Parent then return false end
+	local m = p:FindFirstAncestorOfClass("Model")
+	if m then
+		local mn = m.Name:lower()
+		if mn:find("zombie") or mn:find("boss") then return true end
+		local mp = m.Parent and m.Parent.Name or ""
+		if mp == "ClientZombies" or mp == "ClientBosses" or mp == "Zombies" or mp == "Bosses" then
+			return true
+		end
+		if m:FindFirstChildOfClass("Humanoid") and m ~= plr.Character and not Players:GetPlayerFromCharacter(m) then
+			return true
+		end
+	end
+	local pn = p.Parent and p.Parent.Name or ""
+	if pn == "ClientZombies" or pn == "ClientBosses" or pn == "Zombies" or pn == "Bosses" then
+		return true
+	end
+	return false
 end
 
--- ...and only if it stands more than 3 studs above the ground the car is on.
--- The Mine entrance floor is a 79x10x49 block whose TOP is the road; by shape
--- alone it read as a wall, was ghosted, and the car fell into the pit under it
--- (y 31 at 3020 studs). Anything level with the road stays solid.
+local activeGroundParts = {}
+local function isRoadOrFloor(part, groundY)
+	if activeGroundParts[part] then return true end
+	local pName = part.Name:lower()
+	local parName = part.Parent and part.Parent.Name:lower() or ""
+
+	-- 1. Explicit road / floor keywords
+	if pName:find("floor") or pName:find("road") or pName:find("ramp") or pName:find("track")
+		or pName:find("ground") or pName:find("asphalt") or pName:find("baseplate") or pName:find("slab") then
+		return true
+	end
+	if parName:find("floor") or parName:find("road") or parName:find("track") then
+		return true
+	end
+
+	-- 2. Giant floor slab (e.g. 375 x 2 x 948 in Stage_2)
+	local s = part.Size
+	if math.max(s.X, s.Z) > 180 and math.min(s.X, s.Y, s.Z) <= 4 then
+		return true
+	end
+
+	-- 3. Long tilted ramp planks (e.g. 6 x 1 x 393 start ramp)
+	if math.max(s.X, s.Y, s.Z) > 200 and math.min(s.X, s.Y, s.Z) <= 3 then
+		return true
+	end
+
+	-- 4. Part whose top is at or below driving surface level
+	local _, hy = extents(part)
+	if part.Position.Y + hy <= groundY + 1.2 then
+		return true
+	end
+
+	return false
+end
+
 local stagesFolder = nil
+local gameFolder = nil
+local carsFolder = nil
+
 local function ghostAround(pp, axis, groundY)
 	if not CONFIG.ghostObstacles then return end
-	stagesFolder = stagesFolder or (workspace:FindFirstChild("Game") and workspace.Game:FindFirstChild("Stages"))
-	if not stagesFolder then return end
-	local center = pp.Position + axis * 120 + Vector3.new(0, 20, 0)
+	gameFolder = gameFolder or workspace:FindFirstChild("Game")
+	stagesFolder = stagesFolder or (gameFolder and gameFolder:FindFirstChild("Stages"))
+	carsFolder = carsFolder or workspace:FindFirstChild("Cars")
+
+	local center = pp.Position + axis * 140 + Vector3.new(0, 20, 0)
+	local box = CFrame.lookAt(center, center + axis)
+
+	local scanTargets = {}
+	if stagesFolder then table.insert(scanTargets, stagesFolder) end
+	if gameFolder then table.insert(scanTargets, gameFolder) end
+	if carsFolder then table.insert(scanTargets, carsFolder) end
+	if #scanTargets == 0 then table.insert(scanTargets, workspace) end
+
 	local params = OverlapParams.new()
 	params.FilterType = Enum.RaycastFilterType.Include
-	params.FilterDescendantsInstances = { stagesFolder }
+	params.FilterDescendantsInstances = scanTargets
 	params.RespectCanCollide = true
-	local box = CFrame.lookAt(center, center + axis)
-	for _, p in ipairs(workspace:GetPartBoundsInBox(box, Vector3.new(400, 80, 270), params)) do
-		if p.CanCollide and isObstacle(p) then
-			local _, hy = extents(p)
-			if p.Position.Y + hy > groundY + 3 then
-				p.CanCollide = false
-				ghosted[p] = true
-				STATE.ghosted = (STATE.ghosted or 0) + 1
+
+	local myCarModel = myCar()
+	for _, p in ipairs(workspace:GetPartBoundsInBox(box, Vector3.new(400, 80, 300), params)) do
+		if p.CanCollide and not (myCarModel and p:IsDescendantOf(myCarModel)) and not (plr.Character and p:IsDescendantOf(plr.Character)) then
+			-- Rule: ALL obstacles pass through EXCEPT Zombies!
+			if not isZombie(p) then
+				if not isRoadOrFloor(p, groundY) then
+					p.CanCollide = false
+					ghosted[p] = true
+					STATE.ghosted = (STATE.ghosted or 0) + 1
+				end
 			end
 		end
 	end
@@ -828,6 +873,7 @@ local function restoreGhosts()
 		pcall(function() part.CanCollide = true end)
 	end
 	table.clear(ghosted)
+	table.clear(activeGroundParts)
 end
 
 local function doRun(manual)
@@ -862,13 +908,20 @@ local function doRun(manual)
 	task.spawn(function()
 		while driving and pp.Parent do
 			pcall(function()
-				local down = workspace:Raycast(pp.Position + Vector3.new(0, 2, 0), Vector3.new(0, -20, 0), rayParams)
+				local down = workspace:Raycast(pp.Position + Vector3.new(0, 2, 0), Vector3.new(0, -25, 0), rayParams)
 				if down then
 					lastGround = down.Position.Y
+					if down.Instance then activeGroundParts[down.Instance] = true end
+					-- Lookahead raycasts to protect upcoming ramps and terrain
+					local f1 = workspace:Raycast(pp.Position + axis * 30 + Vector3.new(0, 10, 0), Vector3.new(0, -40, 0), rayParams)
+					if f1 and f1.Instance then activeGroundParts[f1.Instance] = true end
+					local f2 = workspace:Raycast(pp.Position + axis * 65 + Vector3.new(0, 15, 0), Vector3.new(0, -50, 0), rayParams)
+					if f2 and f2.Instance then activeGroundParts[f2.Instance] = true end
+
 					ghostAround(pp, axis, down.Position.Y)
 				end
 			end)
-			task.wait(0.3)
+			task.wait(0.1)
 		end
 	end)
 
@@ -1203,7 +1256,7 @@ FarmTab:CreateToggle({
 })
 
 FarmTab:CreateToggle({
-	Name = "Ghost Obstacles (No-Clip Rocks & Walls)",
+	Name = "Ghost Obstacles (No-Clip All Except Zombies)",
 	CurrentValue = CONFIG.ghostObstacles,
 	Flag = "GhostObstacles",
 	Callback = function(val)
