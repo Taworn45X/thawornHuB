@@ -809,6 +809,7 @@ local function isRoadOrFloor(part, groundY)
 		or pName:find("obstacle") or pName:find("debris") or pName:find("prop")
 		or pName:find("fence") or pName:find("pole") or pName:find("pillar")
 		or pName:find("boulder") or pName:find("hump") or pName:find("stair")
+		or pName:find("spike") or pName:find("wreck") or pName:find("cone")
 		or (pName:find("block") and not pName:find("base")) then
 		return false
 	end
@@ -830,7 +831,12 @@ local function isRoadOrFloor(part, groundY)
 		return true
 	end
 
-	-- 4. Part whose top is AT OR BELOW ground level (actual surface beneath wheels)
+	-- 4. Flat road slabs with road/floor/track/ramp names (s.Y <= 8)
+	if (pName:find("road") or pName:find("floor") or pName:find("track") or pName:find("runway") or pName:find("ground") or pName:find("ramp") or pName:find("street")) and s.Y <= 8 then
+		return true
+	end
+
+	-- 5. Part whose top is AT OR BELOW ground level (actual surface beneath wheels)
 	local _, hy = extents(part)
 	if groundY and (part.Position.Y + hy <= groundY + 1.5) then
 		return true
@@ -839,12 +845,37 @@ local function isRoadOrFloor(part, groundY)
 	return false
 end
 
+local function isObstacle(p, groundY)
+	if not p or not p:IsA("BasePart") then return false end
+	if not p.Parent then return false end
+	if isZombie(p) then return false end
+	if isRoadOrFloor(p, groundY) then return false end
+
+	-- Exclude local player character
+	if plr.Character and p:IsDescendantOf(plr.Character) then return false end
+
+	-- Exclude local player vehicle
+	local car = myCar()
+	if car and p:IsDescendantOf(car) then return false end
+
+	-- Exclude plot floor / baseplate
+	local plot = myPlot()
+	if plot then
+		if p == plot or p.Name:lower():find("base") or p.Name:lower():find("grid") then
+			return false
+		end
+	end
+
+	return true
+end
+
 local originalCFrames = {}
 local originalTransparency = {}
+local ghostConnections = {}
 
 local function ghostPart(p)
 	if not p or not p:IsA("BasePart") then return end
-	if not p.CanCollide and ghosted[p] then return end
+	if not p.Parent then return end
 
 	if not originalCFrames[p] then
 		originalCFrames[p] = p.CFrame
@@ -860,7 +891,9 @@ local function ghostPart(p)
 	if CONFIG.deleteObstacles then
 		pcall(function()
 			p.Transparency = 1
-			p.CFrame = CFrame.new(0, -10000, 0)
+			-- Lift +300 Y into the sky (never triggers FallenPartsDestroyHeight -500 and prevents game's void-respawner)
+			local orig = originalCFrames[p] or p.CFrame
+			p.CFrame = orig + Vector3.new(0, 300, 0)
 		end)
 	else
 		pcall(function()
@@ -869,12 +902,39 @@ local function ghostPart(p)
 			end
 		end)
 	end
+
+	-- Continuous lock: If server replication or game scripts try to reset CanCollide or CFrame:
+	if not ghostConnections[p] then
+		local conns = {}
+		conns[1] = p:GetPropertyChangedSignal("CanCollide"):Connect(function()
+			if p.CanCollide and ghosted[p] then
+				p.CanCollide = false
+				p.CanTouch = false
+				p.CanQuery = false
+			end
+		end)
+		if CONFIG.deleteObstacles then
+			conns[2] = p:GetPropertyChangedSignal("CFrame"):Connect(function()
+				if ghosted[p] and originalCFrames[p] then
+					local skyCF = originalCFrames[p] + Vector3.new(0, 300, 0)
+					if (p.Position - skyCF.Position).Magnitude > 5 then
+						pcall(function()
+							p.CFrame = skyCF
+							p.Transparency = 1
+							p.CanCollide = false
+						end)
+					end
+				end
+			end)
+		end
+		ghostConnections[p] = conns
+	end
 end
 
 local function ghostAround(pp, axis, groundY)
 	if not CONFIG.ghostObstacles then return end
 	local myCarModel = myCar()
-	local center = pp.Position + axis * 120 + Vector3.new(0, 15, 0)
+	local center = pp.Position + axis * 160 + Vector3.new(0, 15, 0)
 	local box = CFrame.lookAt(center, center + axis)
 
 	local params = OverlapParams.new()
@@ -884,8 +944,8 @@ local function ghostAround(pp, axis, groundY)
 	if myCarModel then table.insert(excludes, myCarModel) end
 	params.FilterDescendantsInstances = excludes
 
-	for _, p in ipairs(workspace:GetPartBoundsInBox(box, Vector3.new(350, 80, 260), params)) do
-		if not isZombie(p) and not isRoadOrFloor(p, groundY) then
+	for _, p in ipairs(workspace:GetPartBoundsInBox(box, Vector3.new(450, 90, 260), params)) do
+		if isObstacle(p, groundY) then
 			ghostPart(p)
 		end
 	end
@@ -899,20 +959,22 @@ local function clearAllStageObstacles()
 		or workspace:FindFirstChild("Stages") 
 		or workspace
 	for _, p in ipairs(stages:GetDescendants()) do
-		if p:IsA("BasePart") and not isZombie(p) and not isRoadOrFloor(p, groundY) then
-			local pName = p.Name:lower()
-			if pName:find("rock") or pName:find("wall") or pName:find("barrier") 
-				or pName:find("obstacle") or pName:find("debris") or pName:find("prop") 
-				or pName:find("hump") or pName:find("stair") or pName:find("boulder") then
-				ghostPart(p)
-				count = count + 1
-			end
+		if isObstacle(p, groundY) then
+			ghostPart(p)
+			count = count + 1
 		end
 	end
 	return count
 end
 
 local function restoreGhosts()
+	for p, conns in pairs(ghostConnections) do
+		for _, c in ipairs(conns) do
+			pcall(function() c:Disconnect() end)
+		end
+	end
+	table.clear(ghostConnections)
+
 	for part in pairs(ghosted) do
 		pcall(function()
 			part.CanCollide = true
@@ -959,6 +1021,30 @@ task.spawn(function()
 		end
 		task.wait(0.08)
 	end
+end)
+
+-- Workspace / Stages Stream-In & Respawn Listener
+local stageDescConn
+pcall(function()
+	local stages = (workspace:FindFirstChild("Game") and workspace.Game:FindFirstChild("Stages")) 
+		or workspace:FindFirstChild("Stages") 
+		or workspace
+	stageDescConn = stages.DescendantAdded:Connect(function(desc)
+		if not CONFIG.ghostObstacles then return end
+		if desc:IsA("BasePart") then
+			task.defer(function()
+				if not desc.Parent then return end
+				local car = myCar()
+				local pp = car and car.PrimaryPart
+				if pp then
+					local dist = (desc.Position - pp.Position).Magnitude
+					if dist <= 450 and isObstacle(desc) then
+						ghostPart(desc)
+					end
+				end
+			end)
+		end
+	end)
 end)
 
 -- Center detection: Finds road center line Z from Stage geometry or Lobby
@@ -1019,26 +1105,69 @@ local function doRun(manual)
 
 	local pp = car.PrimaryPart
 	local origin = car:GetAttribute("RunOrigin") or pp.Position
-	local axis = car:GetAttribute("RunAxis") or Vector3.new(1, 0, 0)
+	local axis = car:GetAttribute("RunAxis") or pp.CFrame.LookVector
 	axis = Vector3.new(axis.X, 0, axis.Z)
 	axis = axis.Magnitude > 0 and axis.Unit or Vector3.new(1, 0, 0)
 	local side = Vector3.new(-axis.Z, 0, axis.X)
 
-	-- ==================== Lift & Center Car on Start ====================
-	if CONFIG.centerOnStart then
-		local centerZ = getRoadCenterZ()
-		local curCF = car:GetPivot()
-		local liftPos = Vector3.new(curCF.Position.X, curCF.Position.Y + 3.5, centerZ)
+	-- ==================== 1. Clear Spawn Bubble ====================
+	-- Clear all obstacles and plot props around spawn bubble (70 studs) so car never clips plot fences or roll stands
+	if CONFIG.ghostObstacles then
 		pcall(function()
-			car:PivotTo(CFrame.lookAt(liftPos, liftPos + axis))
+			local spawnParams = OverlapParams.new()
+			spawnParams.FilterType = Enum.RaycastFilterType.Exclude
+			spawnParams.FilterDescendantsInstances = { plr.Character, car }
+			for _, p in ipairs(workspace:GetPartBoundsInRadius(pp.Position, 70, spawnParams)) do
+				if isObstacle(p) then
+					ghostPart(p)
+				end
+			end
 		end)
-		task.wait(0.15)
-		origin = Vector3.new(origin.X, origin.Y, centerZ)
 	end
 
+	-- ==================== 2. Launch Phase: Drive Forward Out of Plot FIRST ====================
+	-- Fix Bug 1: Wait for car to drive forward out of plot before applying road-centering or lateral steering
+	local hum = humanoid()
 	local serverTop = car:GetAttribute("TopSpeed") or 0
 	local spd = targetSpeed(serverTop)
 	local accel = math.max(car:GetAttribute("Accel") or 0, 40)
+
+	if car:GetAttribute("TopSpeed") ~= spd then car:SetAttribute("TopSpeed", spd) end
+	if (car:GetAttribute("Accel") or 0) < accel then car:SetAttribute("Accel", accel) end
+
+	local launchStart = os.clock()
+	local launchOrigin = pp.Position
+	while alive() and car.Parent and os.clock() - launchStart < 2.5 do
+		if hum then hum:Move(axis, false) end
+
+		if CONFIG.ghostObstacles then
+			local launchCenter = pp.Position + axis * 25 + Vector3.new(0, 3, 0)
+			local launchCF = CFrame.lookAt(launchCenter, launchCenter + axis)
+			for _, p in ipairs(workspace:GetPartBoundsInBox(launchCF, Vector3.new(35, 25, 60))) do
+				if isObstacle(p) then ghostPart(p) end
+			end
+		end
+
+		local forwardDist = (pp.Position - launchOrigin):Dot(axis)
+		local valDist = car:GetAttribute("ValidatedDistance") or 0
+		if forwardDist >= 35 or valDist > 0 then
+			break
+		end
+		task.wait(0.08)
+	end
+
+	-- ==================== 3. Road Centering (After Reaching Road) ====================
+	local centerZ = pp.Position.Z
+	if CONFIG.centerOnStart then
+		local detectedCenterZ = getRoadCenterZ()
+		if detectedCenterZ and math.abs(detectedCenterZ - pp.Position.Z) < 140 then
+			centerZ = detectedCenterZ
+		end
+		origin = Vector3.new(pp.Position.X, pp.Position.Y, centerZ)
+	else
+		origin = pp.Position
+	end
+
 	local snaps, lastP = 0, nil
 	local bestBefore = STATE.bestDist
 	local targetLat = 0
@@ -1062,8 +1191,31 @@ local function doRun(manual)
 					ghostAround(pp, axis, down.Position.Y)
 				end
 			end)
-			task.wait(0.1)
+			task.wait(0.08)
 		end
+	end)
+
+	-- ==================== 4. Real-Time Bumper Shield (Heartbeat Guard) ====================
+	-- Fix Bug 2: Any respawned or streamed-in obstacle near bumper is ghosted every single frame
+	local bumperParams = OverlapParams.new()
+	bumperParams.FilterType = Enum.RaycastFilterType.Exclude
+	local bumpExcludes = {}
+	if plr.Character then table.insert(bumpExcludes, plr.Character) end
+	if car then table.insert(bumpExcludes, car) end
+	bumperParams.FilterDescendantsInstances = bumpExcludes
+
+	local bumperConn = RunService.Heartbeat:Connect(function()
+		if not driving or not pp.Parent then return end
+		if not CONFIG.ghostObstacles then return end
+		pcall(function()
+			local bCenter = pp.Position + axis * 25 + Vector3.new(0, 3, 0)
+			local bCF = CFrame.lookAt(bCenter, bCenter + axis)
+			for _, p in ipairs(workspace:GetPartBoundsInBox(bCF, Vector3.new(35, 25, 60), bumperParams)) do
+				if isObstacle(p, lastGround) then
+					ghostPart(p)
+				end
+			end
+		end)
 	end)
 
 	-- Speed zones: the server's allowance is tighter in some stretches than
@@ -1130,6 +1282,7 @@ local function doRun(manual)
 		if os.clock() - t0 > 400 then break end
 	end
 	driving = false
+	pcall(function() bumperConn:Disconnect() end)
 	RunService:UnbindFromRenderStep(BIND)
 	local dist = car:GetAttribute("ValidatedDistance") or lastVd
 	pcall(function() Packets.DespawnCar:Fire() end)
@@ -1297,6 +1450,7 @@ task.spawn(function()
 	pcall(function() confirmConn:Disconnect() end)
 	pcall(function() dropConn:Disconnect() end)
 	pcall(function() idleConn:Disconnect() end)
+	pcall(function() if stageDescConn then stageDescConn:Disconnect() end end)
 end)
 
 -- Codes and Quests Background Loop
