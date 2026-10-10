@@ -82,6 +82,7 @@ local CONFIG = {
 	centerOnStart  = true,   -- lift car and align to road center on spawn
 	laneOffset     = -22,    -- studs lateral offset (negative = shift LEFT towards arrow ramps)
 	autoHop        = true,   -- hop/lift impulse when car progress stalls on bumps/lips
+	vehicleNoclip  = true,   -- make car body/chassis non-collidable (wheels keep collision for driving)
 	endOnStall   = true,   -- end the run once the distance stops growing
 	stallSeconds = 3,
 	zoneData     = "",     -- learned "at:spd,at:spd" speed zones; a STRING because
@@ -1176,6 +1177,31 @@ local function doRun(manual)
 	local side = Vector3.new(-axis.Z, 0, axis.X)
 	local origin = car:GetAttribute("RunOrigin") or pp.Position
 
+	-- Vehicle Hybrid Noclip: Disable CanCollide on all body/plow/weapon/seat parts
+	-- ONLY wheels keep collision so the car stays solid on the road surface!
+	local function applyVehicleNoclip()
+		if not CONFIG.vehicleNoclip or not car or not car.Parent then return end
+		pcall(function()
+			for _, p in ipairs(car:GetDescendants()) do
+				if p:IsA("BasePart") then
+					local pn = p.Name:lower()
+					local isWheel = pn:find("wheel") or pn:find("tire")
+					if not isWheel and p.CanCollide then
+						p.CanCollide = false
+					end
+				end
+			end
+			if plr.Character then
+				for _, p in ipairs(plr.Character:GetDescendants()) do
+					if p:IsA("BasePart") and p.CanCollide then
+						p.CanCollide = false
+					end
+				end
+			end
+		end)
+	end
+	applyVehicleNoclip()
+
 	-- ==================== 1. Clear Spawn Bubble & Initial Lift ====================
 	-- Clear all obstacles and plot props around spawn bubble (70 studs) so car never clips plot fences or roll stands
 	if CONFIG.ghostObstacles then
@@ -1323,6 +1349,9 @@ local function doRun(manual)
 				if isObstacle(p, lastGround) then
 					ghostPart(p)
 				end
+			end
+			if CONFIG.vehicleNoclip then
+				applyVehicleNoclip()
 			end
 		end)
 	end)
@@ -1753,6 +1782,15 @@ FarmTab:CreateToggle({
 	Flag = "AutoHop",
 	Callback = function(val)
 		CONFIG.autoHop = val
+	end,
+})
+
+FarmTab:CreateToggle({
+	Name = "Vehicle Body Noclip (ตัวรถทะลุสิ่งกีดขวาง - ล้อเหยียบพื้น)",
+	CurrentValue = CONFIG.vehicleNoclip,
+	Flag = "VehicleNoclip",
+	Callback = function(val)
+		CONFIG.vehicleNoclip = val
 	end,
 })
 
