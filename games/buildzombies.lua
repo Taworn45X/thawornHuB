@@ -804,6 +804,17 @@ local function isRoadOrFloor(part, groundY)
 	if part:IsA("Terrain") then return true end
 
 	local pName = part.Name:lower()
+
+	-- Live DarkDex DataModel Match:
+	-- StartStage uses Model 'RoadGround' and Parts 'RoadGround'
+	-- Stage_1 uses Model 'Geometry' and Parts 'Batch_114', 'Batch_115', etc.
+	if pName:find("roadground") or pName:find("batch_") or pName:find("geometry") then
+		return true
+	end
+	if part:FindFirstAncestor("Geometry") or part:FindFirstAncestor("RoadGround") then
+		return true
+	end
+
 	local hx, hy, hz = extents(part)
 	local wHoriz = math.min(hx, hz) * 2
 	local lHoriz = math.max(hx, hz) * 2
@@ -825,7 +836,7 @@ local function isRoadOrFloor(part, groundY)
 		end
 	end
 
-	-- 2. Ancestor indicates road, street, highway, ramp, track, bridge
+	-- 2. Ancestor indicates road, street, highway, ramp, track, bridge, geometry
 	local parent = part.Parent
 	local parentName = parent and parent.Name:lower() or ""
 	local m = part:FindFirstAncestorOfClass("Model")
@@ -834,7 +845,8 @@ local function isRoadOrFloor(part, groundY)
 	if ancestorName:find("road") or ancestorName:find("track") or ancestorName:find("floor")
 		or ancestorName:find("ramp") or ancestorName:find("bridge") or ancestorName:find("plot")
 		or ancestorName:find("driveway") or ancestorName:find("exit") or ancestorName:find("ground")
-		or ancestorName:find("street") or ancestorName:find("highway") or ancestorName:find("asphalt") then
+		or ancestorName:find("street") or ancestorName:find("highway") or ancestorName:find("asphalt")
+		or ancestorName:find("geometry") or ancestorName:find("roadground") then
 		if wHoriz >= 6 or lHoriz >= 12 then
 			return true
 		end
@@ -860,6 +872,15 @@ end
 local function isExplicitObstacle(part)
 	if not part or not part:IsA("BasePart") then return false end
 	local pName = part.Name:lower()
+
+	-- Live DarkDex Geometry Immunity: RoadGround, Geometry, Batch_ are NEVER obstacles!
+	if pName:find("roadground") or pName:find("batch_") or pName:find("geometry") then
+		return false
+	end
+	if part:FindFirstAncestor("Geometry") or part:FindFirstAncestor("RoadGround") then
+		return false
+	end
+
 	local hx, hy, hz = extents(part)
 	local wHoriz = math.min(hx, hz) * 2
 	local lHoriz = math.max(hx, hz) * 2
@@ -962,7 +983,15 @@ local function ghostPart(p)
 	if not p or not p:IsA("BasePart") then return end
 	if not p.Parent then return end
 
-	-- Fail-safe: NEVER ghost a driving road slab or ground surface!
+	-- Fail-safe: NEVER ghost RoadGround, Geometry, Batch_ or driving slabs!
+	local pn = p.Name:lower()
+	if pn:find("roadground") or pn:find("batch_") or pn:find("geometry") then
+		return
+	end
+	if p:FindFirstAncestor("Geometry") or p:FindFirstAncestor("RoadGround") then
+		return
+	end
+
 	local hx, hy, hz = extents(p)
 	local wHoriz = math.min(hx, hz) * 2
 	local lHoriz = math.max(hx, hz) * 2
@@ -1168,13 +1197,34 @@ local function getRoadCenterZ()
 	local gameF = workspace:FindFirstChild("Game")
 	local stagesF = gameF and gameF:FindFirstChild("Stages")
 	if stagesF then
-		for _, name in ipairs({ "Stage_1", "Stage_0", "Start", "StartRamp" }) do
+		for _, name in ipairs({ "StartStage", "Stage_1", "Stage_0", "Start", "StartRamp" }) do
 			local s = stagesF:FindFirstChild(name)
 			if s then
+				-- 1. Check for RoadGround (seen in StartStage screenshot!)
+				local rg = s:FindFirstChild("RoadGround")
+				if rg then
+					if rg:IsA("BasePart") then return rg.Position.Z end
+					for _, p in ipairs(rg:GetChildren()) do
+						if p:IsA("BasePart") then return p.Position.Z end
+					end
+				end
+				-- 2. Check for Geometry (seen in Stage_1 screenshot!)
+				local geom = s:FindFirstChild("Geometry")
+				if geom then
+					for _, p in ipairs(geom:GetChildren()) do
+						if p:IsA("BasePart") then
+							local hx, hy, hz = extents(p)
+							if math.max(hx, hz) * 2 > 20 then
+								return p.Position.Z
+							end
+						end
+					end
+				end
+				-- 3. Check descendants
 				for _, p in ipairs(s:GetDescendants()) do
 					if p:IsA("BasePart") then
 						local pn = p.Name:lower()
-						if (pn:find("floor") or pn:find("road") or pn:find("ramp") or pn:find("track") or pn:find("slab")) and p.Size.X > 30 then
+						if (pn:find("road") or pn:find("floor") or pn:find("batch_") or pn:find("geometry") or pn:find("slab")) and math.max(p.Size.X, p.Size.Z) > 25 then
 							return p.Position.Z
 						end
 					end
@@ -1182,10 +1232,22 @@ local function getRoadCenterZ()
 			end
 		end
 		for _, s in ipairs(stagesF:GetChildren()) do
+			local rg = s:FindFirstChild("RoadGround")
+			if rg then
+				for _, p in ipairs(rg:GetChildren()) do
+					if p:IsA("BasePart") then return p.Position.Z end
+				end
+			end
+			local geom = s:FindFirstChild("Geometry")
+			if geom then
+				for _, p in ipairs(geom:GetChildren()) do
+					if p:IsA("BasePart") then return p.Position.Z end
+				end
+			end
 			for _, p in ipairs(s:GetDescendants()) do
 				if p:IsA("BasePart") then
 					local pn = p.Name:lower()
-					if (pn:find("floor") or pn:find("road") or pn:find("track") or pn:find("slab")) and math.max(p.Size.X, p.Size.Z) > 80 then
+					if (pn:find("floor") or pn:find("road") or pn:find("batch_") or pn:find("track") or pn:find("slab")) and math.max(p.Size.X, p.Size.Z) > 50 then
 						return p.Position.Z
 					end
 				end
