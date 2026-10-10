@@ -796,56 +796,17 @@ local function isZombie(p)
 	return false
 end
 
-local function isExplicitObstacle(part)
-	if not part or not part:IsA("BasePart") then return false end
-	local pName = part.Name:lower()
-	local m = part:FindFirstAncestorOfClass("Model")
-	local mName = m and m.Name:lower() or ""
-	local pParentName = part.Parent and part.Parent.Name:lower() or ""
-	local check = pName .. " " .. mName .. " " .. pParentName
-
-	-- 1. Explicit obstacle hazard keywords (Barricades, Concrete Blocks, Cranes, Traffic, Rocks, Walls)
-	local isHazard = check:find("barricade") or check:find("barrier") or check:find("hazard")
-		or check:find("obstacle") or check:find("construction") or check:find("traffic")
-		or check:find("jersey") or check:find("cone") or check:find("detour")
-		or check:find("sawhorse") or check:find("divider") or check:find("blocker")
-		or check:find("curb") or check:find("sign") or check:find("board")
-		or (check:find("block") and not check:find("base") and not check:find("plot") and not check:find("grid"))
-		or check:find("rock") or check:find("stone") or check:find("boulder")
-		or check:find("wall") or check:find("fence") or check:find("crane")
-		or check:find("tower") or check:find("scaffold") or check:find("pole")
-		or check:find("pillar") or check:find("column") or check:find("post")
-		or check:find("lamp") or check:find("light") or check:find("hydrant")
-		or check:find("spike") or check:find("debris") or check:find("rubble")
-		or check:find("prop") or check:find("barrel") or check:find("crate")
-		or check:find("tree") or check:find("log") or check:find("wreck")
-		or check:find("water") or check:find("pool") or check:find("pond")
-		or check:find("lake") or check:find("hump") or check:find("bump")
-		or check:find("ruin") or check:find("trash") or check:find("bin")
-		or check:find("concrete") or check:find("cement")
-
-	if isHazard then
-		return true
-	end
-
-	-- 2. Blue pond water detection (Pond in the middle of road at ~952)
-	if part.Color.B > 0.6 and part.Color.B > (part.Color.R + 0.15) and part.Color.B > (part.Color.G + 0.15) then
-		return true
-	end
-
-	return false
-end
-
 local activeGroundParts = {}
+
 local function isRoadOrFloor(part, groundY)
 	if not part or not part:IsA("BasePart") then return false end
 	if activeGroundParts[part] then return true end
-	if isExplicitObstacle(part) then return false end -- Hazards are NEVER roads!
+	if part:IsA("Terrain") then return true end
 
 	local pName = part.Name:lower()
 	local s = part.Size
 
-	-- 1. Pure road / floor / ramp / plot / exit keywords
+	-- 1. Explicit Road, Floor, Exit, Ramp, Track, Plot keywords (Absolute Immunity)
 	local isPureRoad = pName:find("road") or pName:find("floor") or pName:find("track") 
 		or pName:find("runway") or pName:find("ground") or pName:find("ramp") 
 		or pName:find("street") or pName:find("start") or pName:find("exit")
@@ -853,40 +814,99 @@ local function isRoadOrFloor(part, groundY)
 		or pName:find("bridge") or pName:find("path") or pName:find("checkered")
 		or pName:find("finish") or pName:find("baseplate") or pName:find("terrain")
 		or pName:find("grass") or pName:find("highway") or pName:find("surface")
+		or pName:find("lane") or pName:find("asphalt") or pName:find("pavement")
+		or pName:find("slab") or pName:find("tile") or pName:find("cross")
 
 	if isPureRoad then
-		if s.Y <= 8 and (s.X >= 10 or s.Z >= 10) then
+		if not pName:find("barricade") and not pName:find("barrier") and not pName:find("sawhorse") and not pName:find("jersey") then
 			return true
 		end
 	end
 
-	-- 2. Ancestor indicates road, track, plot, or exit
+	-- 2. Ancestor indicates road, track, plot, stages, or exit
 	local parent = part.Parent
 	local parentName = parent and parent.Name:lower() or ""
-	if parentName:find("road") or parentName:find("track") or parentName:find("floor")
-		or parentName:find("ramp") or parentName:find("bridge") or parentName:find("plot")
-		or parentName:find("driveway") or parentName:find("exit") or parentName:find("ground") then
-		if s.Y <= 8 and s.X >= 15 and s.Z >= 15 then
+	local m = part:FindFirstAncestorOfClass("Model")
+	local mName = m and m.Name:lower() or ""
+	local ancestorName = parentName .. " " .. mName
+	if ancestorName:find("road") or ancestorName:find("track") or ancestorName:find("floor")
+		or ancestorName:find("ramp") or ancestorName:find("bridge") or ancestorName:find("plot")
+		or ancestorName:find("driveway") or ancestorName:find("exit") or ancestorName:find("ground")
+		or ancestorName:find("street") or ancestorName:find("highway") or ancestorName:find("stages") then
+		if (s.Y <= 6 or math.abs(part.CFrame.UpVector.Y) > 0.25) and (s.X * s.Z >= 25) then
 			return true
 		end
 	end
 
-	-- 3. Any True Flat Road Slab: Must be substantial in BOTH horizontal dimensions (NOT a thin vertical barrier!)
-	local isHorizontal = math.abs(part.CFrame.UpVector.Y) > 0.35
+	-- 3. Any Flat Driving Surface / Road Slab (Thickness <= 6, Horizontal area >= 50)
+	local isHorizontal = math.abs(part.CFrame.UpVector.Y) > 0.25
 	if isHorizontal and s.Y <= 6 then
-		if s.X >= 18 and s.Z >= 18 then
+		if (s.X * s.Z >= 50) or (math.max(s.X, s.Z) >= 10 and math.min(s.X, s.Z) >= 4) then
 			return true
 		end
 	end
 
 	-- 4. Part whose top is at or below ground level (actual driving surface beneath wheels)
 	local _, hy = extents(part)
-	if groundY and (part.Position.Y + hy <= groundY + 0.8) then
+	if groundY and (part.Position.Y + hy <= groundY + 1.2) and (s.X * s.Z >= 16) then
 		return true
 	end
 
-	-- 5. Terrain is always ground
-	if part:IsA("Terrain") then return true end
+	return false
+end
+
+local function isExplicitObstacle(part)
+	if not part or not part:IsA("BasePart") then return false end
+	local pName = part.Name:lower()
+
+	-- NEVER an obstacle if named after road, ramp, floor, bridge, street, exit, driveway, asphalt
+	if pName:find("road") or pName:find("floor") or pName:find("ramp") 
+		or pName:find("track") or pName:find("bridge") or pName:find("exit")
+		or pName:find("entrance") or pName:find("street") or pName:find("highway")
+		or pName:find("lane") or pName:find("ground") or pName:find("driveway")
+		or pName:find("path") or pName:find("surface") or pName:find("asphalt") then
+		return false
+	end
+
+	-- 1. Hazard keywords on the part itself
+	local isPartHazard = pName:find("barricade") or pName:find("barrier") 
+		or pName:find("jersey") or pName:find("sawhorse") or pName:find("detour")
+		or pName:find("roadblock") or pName:find("blocker") or pName:find("traffic_cone")
+		or pName:find("cone") or pName:find("rock") or pName:find("stone")
+		or pName:find("boulder") or pName:find("rubble") or pName:find("debris")
+		or pName:find("spike") or pName:find("crane") or pName:find("scaffold")
+		or pName:find("barrel") or pName:find("crate") or pName:find("tree")
+		or pName:find("log") or pName:find("wreck") or pName:find("trash")
+		or pName:find("hazard") or pName:find("obstacle")
+
+	if isPartHazard then
+		return true
+	end
+
+	-- 2. Hazard keywords on the parent Model (must be specific hazard model)
+	local m = part:FindFirstAncestorOfClass("Model")
+	local mName = m and m.Name:lower() or ""
+	local pParentName = part.Parent and part.Parent.Name:lower() or ""
+	local modelCheck = mName .. " " .. pParentName
+	local isModelHazard = modelCheck:find("barricade") or modelCheck:find("barrier")
+		or modelCheck:find("jersey") or modelCheck:find("sawhorse") or modelCheck:find("roadblock")
+		or modelCheck:find("rock") or modelCheck:find("boulder") or modelCheck:find("debris")
+		or modelCheck:find("crane") or modelCheck:find("scaffold") or modelCheck:find("obstacle")
+
+	if isModelHazard then
+		local s = part.Size
+		local isWideSlab = (s.X * s.Z >= 80) and (s.Y <= 4)
+		if not isWideSlab then
+			return true
+		end
+	end
+
+	-- 3. Blue pond water detection (Pond in the middle of road at ~952)
+	if part.Color.B > 0.6 and part.Color.B > (part.Color.R + 0.15) and part.Color.B > (part.Color.G + 0.15) then
+		if not pName:find("road") and not pName:find("floor") then
+			return true
+		end
+	end
 
 	return false
 end
@@ -911,28 +931,14 @@ local function isObstacle(p, groundY)
 		end
 	end
 
-	-- 1. Confirmed ground raycast surface beneath wheels: KEEP SOLID!
-	if activeGroundParts[p] then return false end
-
-	-- 2. Explicit obstacle hazard check (Rocks, Barricades, Concrete Blocks, Cranes, Construction Props, Pond)
-	-- Must be evaluated before generic road checks so items like "RoadBarrier" or "RoadBlock" are ghosted!
-	if isExplicitObstacle(p) then
-		return true
-	end
-
-	-- 3. Confirmed road, ramp, floor, plot, or exit: KEEP SOLID!
+	-- 1. ABSOLUTE ROAD IMMUNITY: Confirmed road, floor, ramp, plot, or exit: NEVER DELETE / GHOST!
 	if isRoadOrFloor(p, groundY) then
 		return false
 	end
 
-	-- 4. Universal Physical Obstacle Detection:
-	-- Any part in the driving path standing elevated > 1.2 studs above road surface that is not a wide road slab
-	local _, hy = extents(p)
-	if groundY and (p.Position.Y + hy > groundY + 1.2) then
-		local s = p.Size
-		if not (s.X >= 25 and s.Z >= 25 and s.Y <= 6) then
-			return true
-		end
+	-- 2. Explicit obstacle hazard check (Rocks, Barricades, Cranes, Construction Props, Pond)
+	if isExplicitObstacle(p) then
+		return true
 	end
 
 	return false
@@ -1003,7 +1009,7 @@ end
 local function ghostAround(pp, axis, groundY)
 	if not CONFIG.ghostObstacles then return end
 	local myCarModel = myCar()
-	local center = pp.Position + axis * 160 + Vector3.new(0, 15, 0)
+	local center = pp.Position + axis * 42 + Vector3.new(0, 4, 0)
 	local box = CFrame.lookAt(center, center + axis)
 
 	local params = OverlapParams.new()
@@ -1013,7 +1019,7 @@ local function ghostAround(pp, axis, groundY)
 	if myCarModel then table.insert(excludes, myCarModel) end
 	params.FilterDescendantsInstances = excludes
 
-	for _, p in ipairs(workspace:GetPartBoundsInBox(box, Vector3.new(450, 90, 260), params)) do
+	for _, p in ipairs(workspace:GetPartBoundsInBox(box, Vector3.new(38, 16, 85), params)) do
 		if isObstacle(p, groundY) then
 			ghostPart(p)
 		end
@@ -1082,6 +1088,24 @@ task.spawn(function()
 					local f2 = workspace:Raycast(pp.Position + axis * 65 + Vector3.new(0, 12, 0), Vector3.new(0, -55, 0), rayParams)
 					if f2 and f2.Instance then activeGroundParts[f2.Instance] = true end
 
+					-- Safety Auto-Restore: Un-ghost any part that is confirmed to be road or floor
+					for p in pairs(ghosted) do
+						if isRoadOrFloor(p, groundY) then
+							pcall(function()
+								p.CanCollide = true
+								p.CanTouch = true
+								p.CanQuery = true
+								if originalCFrames[p] then p.CFrame = originalCFrames[p] end
+								if originalTransparency[p] then p.Transparency = originalTransparency[p] end
+								if ghostConnections[p] then
+									for _, c in ipairs(ghostConnections[p]) do c:Disconnect() end
+									ghostConnections[p] = nil
+								end
+								ghosted[p] = nil
+							end)
+						end
+					end
+
 					ghostAround(pp, axis, groundY)
 				end
 			end)
@@ -1105,7 +1129,7 @@ pcall(function()
 				local pp = car and car.PrimaryPart
 				if pp then
 					local dist = (desc.Position - pp.Position).Magnitude
-					if dist <= 450 and isObstacle(desc) then
+					if dist <= 120 and isObstacle(desc) then
 						ghostPart(desc)
 					end
 				end
