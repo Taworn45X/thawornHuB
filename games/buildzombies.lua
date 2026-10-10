@@ -91,7 +91,7 @@ local CONFIG = {
 	autoRoll     = true,
 	rollBlocks   = true,   -- Blocks station: blocks, engines, fuel, wheels
 	rollWeapons  = true,   -- Weapons station: guns, push bars, launchers
-	rollsPerCycle = 6,     -- rolls per station between two runs
+	rollsPerCycle = 2,     -- rolls per station between two runs (snappy, no long idle)
 	catBlock     = true,
 	catEngine    = true,
 	catFuel      = true,
@@ -568,26 +568,22 @@ local function buyShown(st, id)
 	-- The prompt reaches 5 studs; the pedestal itself cannot be walked closer than
 	-- ~4.4, so a 4.3 radius burned the whole walk timeout on every purchase.
 	local itemPos = st.ItemPlace:IsA("BasePart") and st.ItemPlace.Position or st.ItemPlace:GetPivot().Position
-	walkTo(itemPos, 4.8, 6)
-	-- The prompt only switches on once the 2.5s spin animation has finished and
-	-- the part is on display. Firing earlier hits a disabled prompt and does
-	-- nothing - that is how an Engine V2 "purchase" bought nothing at all.
+	walkTo(itemPos, 4.8, 3)
+	-- The prompt only switches on once the spin animation finishes
 	local t0 = os.clock()
-	while os.clock() - t0 < 6 and not (prompt.Enabled and showing(st, id)) do task.wait(0.1) end
+	while os.clock() - t0 < 3 and not (prompt.Enabled and showing(st, id)) do task.wait(0.08) end
 	if not (prompt.Enabled and showing(st, id)) then return false end
 	local d = def(id)
 	local cost = d and d.Cost or 0
 	local before = INV[id] or 0
 	local cashBefore = readCash()
 	fireproximityprompt(prompt)
-	-- InventoryChanged can arrive several seconds late (a Mounted Gun landed after
-	-- a 2.5s window had closed), so a cash drop counts too - but only one that
-	-- matches this part's price, or a late earlier purchase gets credited to it.
+	-- Snappy inventory & cash verification
 	local ok = false
-	for i = 1, 35 do
-		task.wait(0.2)
+	for i = 1, 10 do
+		task.wait(0.1)
 		if (INV[id] or 0) > before then ok = true break end
-		if i % 5 == 0 and cost > 0 then
+		if cost > 0 then
 			local drop = cashBefore - readCash()
 			if drop >= cost * 0.75 and drop <= cost * 1.25 then ok = true break end
 		end
@@ -686,7 +682,7 @@ local function rollStation(station, manual)
 		result = nil
 		local t0 = os.clock()
 		fireproximityprompt(st.Roll.ProximityPrompt)
-		repeat task.wait(0.05) until result or os.clock() - t0 > 4
+		repeat task.wait(0.05) until result or os.clock() - t0 > 2.5
 		if not result then
 			misses = misses + 1
 			if misses >= 2 then note(station .. " is not answering, skipped") break end
@@ -700,10 +696,10 @@ local function rollStation(station, manual)
 			if want and CONFIG.autoBuy then
 				local d = def(result)
 				local cost = d and d.Cost or math.huge
-				task.wait(0.4) -- let the display settle before walking to it
+				task.wait(0.2)
 				if readCash() >= cost then
 					buyShown(st, result)
-					walkTo(st.Roll.Position, 4, 8)
+					walkTo(st.Roll.Position, 4, 3)
 				elseif CONFIG.holdRare and cost <= STATE.cash + math.max(STATE.lastRunCash, 100) * CONFIG.holdRuns then
 					STATE.hold[station] = { id = result, cost = cost }
 					note(string.format("holding %s (%s) - %s", displayName(result), fmt(cost), why or ""))
@@ -711,7 +707,7 @@ local function rollStation(station, manual)
 				end
 			end
 		end
-		task.wait(2.6)
+		task.wait(0.5)
 	end
 	conn:Disconnect()
 end
@@ -807,17 +803,34 @@ local function isExplicitObstacle(part)
 	local pParentName = part.Parent and part.Parent.Name:lower() or ""
 
 	local check = pName .. " " .. mName .. " " .. pParentName
-	return check:find("rock") ~= nil or check:find("stone") ~= nil or check:find("boulder") ~= nil
-		or check:find("wall") ~= nil or check:find("barrier") ~= nil or check:find("barricade") ~= nil
-		or check:find("fence") ~= nil or check:find("pole") ~= nil or check:find("pillar") ~= nil
-		or check:find("column") ~= nil or check:find("post") ~= nil or check:find("hump") ~= nil
-		or check:find("spike") ~= nil or check:find("debris") ~= nil or check:find("rubble") ~= nil
-		or check:find("prop") ~= nil or check:find("barrel") ~= nil or check:find("crate") ~= nil
-		or check:find("tree") ~= nil or check:find("log") ~= nil or check:find("wreck") ~= nil
-		or check:find("water") ~= nil or check:find("pool") ~= nil or check:find("pond") ~= nil
-		or check:find("lake") ~= nil or check:find("rim") ~= nil or check:find("cliff") ~= nil
-		or check:find("border") ~= nil or check:find("ledge") ~= nil
-		or (check:find("block") ~= nil and check:find("base") == nil)
+	if check:find("rock") or check:find("stone") or check:find("boulder")
+		or check:find("wall") or check:find("barrier") or check:find("barricade")
+		or check:find("fence") or check:find("pole") or check:find("pillar")
+		or check:find("column") or check:find("post") or check:find("hump")
+		or check:find("spike") or check:find("debris") or check:find("rubble")
+		or check:find("prop") or check:find("barrel") or check:find("crate")
+		or check:find("tree") or check:find("log") or check:find("wreck")
+		or check:find("water") or check:find("pool") or check:find("pond")
+		or check:find("lake") or check:find("rim") or check:find("cliff")
+		or check:find("border") or check:find("ledge") or check:find("curb")
+		or (check:find("block") and not check:find("base")) then
+		return true
+	end
+
+	-- Material-based detection (slate/rock/concrete/cobblestone blocks on track)
+	local mat = part.Material
+	if mat == Enum.Material.Slate or mat == Enum.Material.Rock or mat == Enum.Material.Cobblestone or mat == Enum.Material.Concrete then
+		if part.Size.Y >= 1.0 and part.Size.X < 90 and part.Size.Z < 90 then
+			return true
+		end
+	end
+
+	-- Blue pond water detection
+	if part.Color.B > 0.6 and part.Color.B > (part.Color.R + 0.15) and part.Color.B > (part.Color.G + 0.15) then
+		return true
+	end
+
+	return false
 end
 
 local activeGroundParts = {}
@@ -828,6 +841,16 @@ local function isRoadOrFloor(part, groundY)
 
 	local pName = part.Name:lower()
 	local s = part.Size
+	local _, hy = extents(part)
+
+	-- If groundY is known, any horizontal part whose top surface is elevated > 1.3 studs above road is an obstacle!
+	if groundY and (part.Position.Y + hy > groundY + 1.3) then
+		-- Only sloped ramps are allowed to rise above groundY
+		local isSlopedRamp = math.abs(part.CFrame.UpVector.Y) < 0.96 and (pName:find("ramp") or pName:find("road") or pName:find("track") or pName:find("bridge"))
+		if not isSlopedRamp then
+			return false
+		end
+	end
 
 	-- 1. Giant horizontal road slabs
 	if (s.X > 70 or s.Z > 70) and s.Y <= 8 then
@@ -847,20 +870,14 @@ local function isRoadOrFloor(part, groundY)
 	-- 4. Flat plates with road/floor/track/ramp/runway/stage/start/finish/line/checkered/plank/path names
 	if (pName:find("road") or pName:find("floor") or pName:find("track") 
 		or pName:find("runway") or pName:find("ground") or pName:find("ramp") 
-		or pName:find("street") or pName:find("start") or pName:find("stage")
+		or pName:find("street") or pName:find("start")
 		or pName:find("bridge") or pName:find("path") or pName:find("checkered")
-		or pName:find("finish") or pName:find("line") or pName:find("plank")) and s.Y <= 12 then
+		or pName:find("finish") or pName:find("line") or pName:find("plank")) and s.Y <= 8 then
 		return true
 	end
 
 	-- 5. Part whose top is AT OR BELOW ground level (actual surface beneath wheels)
-	local _, hy = extents(part)
 	if groundY and (part.Position.Y + hy <= groundY + 1.2) then
-		return true
-	end
-
-	-- 6. Generic wide flat part (e.g. Size 20x2x20 plate) that is not an obstacle
-	if s.X >= 20 and s.Z >= 20 and s.Y <= 6 then
 		return true
 	end
 
@@ -887,7 +904,7 @@ local function isObstacle(p, groundY)
 		end
 	end
 
-	-- 1. Explicit obstacle keywords
+	-- 1. Explicit obstacle keywords & materials
 	if isExplicitObstacle(p) then
 		return true
 	end
@@ -897,9 +914,9 @@ local function isObstacle(p, groundY)
 		return false
 	end
 
-	-- 3. If within close proximity during drive, check if it sticks up tall above ground level
+	-- 3. If sticking up above ground level on the road: IT IS AN OBSTACLE!
 	local _, hy = extents(p)
-	if groundY and (p.Position.Y + hy > groundY + 1.8) and (p.Size.Y > 2.0 or p.Position.Y > groundY + 1.5) then
+	if groundY and (p.Position.Y + hy > groundY + 1.2) then
 		return true
 	end
 
@@ -1139,11 +1156,11 @@ local function doRun(manual)
 	if not (car and car.PrimaryPart) then note("car did not spawn") return end
 
 	local pp = car.PrimaryPart
-	local origin = car:GetAttribute("RunOrigin") or pp.Position
-	local axis = car:GetAttribute("RunAxis") or pp.CFrame.LookVector
+	local axis = car:GetAttribute("RunAxis") or Vector3.new(1, 0, 0)
 	axis = Vector3.new(axis.X, 0, axis.Z)
 	axis = axis.Magnitude > 0 and axis.Unit or Vector3.new(1, 0, 0)
 	local side = Vector3.new(-axis.Z, 0, axis.X)
+	local origin = car:GetAttribute("RunOrigin") or pp.Position
 
 	-- ==================== 1. Clear Spawn Bubble ====================
 	-- Clear all obstacles and plot props around spawn bubble (70 studs) so car never clips plot fences or roll stands
@@ -1192,17 +1209,20 @@ local function doRun(manual)
 	end
 
 	-- ==================== 3. Road Centering (After Reaching Road) ====================
-	local centerZ = pp.Position.Z
+	local rawOrigin = car:GetAttribute("RunOrigin")
+	local centerZ = rawOrigin and rawOrigin.Z or pp.Position.Z
 	if CONFIG.centerOnStart then
 		local detectedCenterZ = getRoadCenterZ()
-		if detectedCenterZ and math.abs(detectedCenterZ - pp.Position.Z) < 140 then
+		if detectedCenterZ and math.abs(detectedCenterZ - pp.Position.Z) < 80 then
 			centerZ = detectedCenterZ
+		elseif rawOrigin then
+			centerZ = rawOrigin.Z
 		end
-		origin = Vector3.new(pp.Position.X, pp.Position.Y, centerZ)
-	else
-		origin = pp.Position
 	end
+	origin = Vector3.new(pp.Position.X, pp.Position.Y, centerZ)
 
+	-- Pre-declare t0 and driving state in proper scope before RenderStep binding
+	local t0 = os.clock()
 	local snaps, lastP = 0, nil
 	local bestBefore = STATE.bestDist
 	local targetLat = CONFIG.laneOffset or -22
@@ -1232,7 +1252,6 @@ local function doRun(manual)
 	end)
 
 	-- ==================== 4. Real-Time Bumper Shield (Heartbeat Guard) ====================
-	-- Fix Bug 2: Any respawned or streamed-in obstacle near bumper is ghosted every single frame
 	local bumperParams = OverlapParams.new()
 	bumperParams.FilterType = Enum.RaycastFilterType.Exclude
 	local bumpExcludes = {}
@@ -1254,14 +1273,9 @@ local function doRun(manual)
 		end)
 	end)
 
-	-- Speed zones: the server's allowance is tighter in some stretches than
-	-- others, and a correction there teleports the car back ("snap"). Every snap
-	-- drops the speed of THAT stretch by 15% at once and is remembered, so later
-	-- runs slow down 250 studs before it instead of eating the correction again.
+	-- Speed zones
 	local zones = STATE.speedZones
 	local function zoneSpeed(along)
-		-- Both corrections of the first long runs came past 3000 studs (3430,
-		-- 3821), so the deep part of the road starts 15% slower on its own.
 		local cur = along > 3000 and math.floor(spd * 0.85) or spd
 		if CONFIG.adaptive then
 			for _, z in ipairs(zones) do
@@ -1293,17 +1307,37 @@ local function doRun(manual)
 		local along = rel:Dot(axis)
 		local currentTargetLat = CONFIG.laneOffset or targetLat or -22
 		local err = currentTargetLat - rel:Dot(side)
-		local k = math.clamp(err * 0.02, -0.5, 0.5)
+
+		-- Responsive Proportional Steering (Scale smoothly up to +/- 1.8 lateral ratio)
+		local k = math.clamp(err * 0.08, -1.8, 1.8)
 		local moveDir = (axis + side * k).Unit
 		hum:Move(moveDir, false)
 
-		-- Anti-Stuck Hop Engine: If car progress stalls on rock rim / obstacle lip
-		if CONFIG.autoHop and os.clock() - t0 > 1.5 then
-			if lastP and math.abs(along - lastP) < 0.25 then
+		-- Active Lateral Assist: When user sets negative lane offset (e.g. -22 to -50),
+		-- physically slide the car into the desired lane so it doesn't get locked by inertia!
+		if math.abs(err) > 3 then
+			local curVel = pp.AssemblyLinearVelocity
+			local latForce = math.clamp(err * 3.0, -45, 45)
+			pp.AssemblyLinearVelocity = Vector3.new(curVel.X, curVel.Y, latForce)
+		end
+
+		-- Supercharged Hop Unstuck Engine:
+		if CONFIG.autoHop and (os.clock() - t0 > 1.2) then
+			if lastP and math.abs(along - lastP) < 0.35 then
 				stallTicks = (stallTicks or 0) + 1
-				if stallTicks >= 12 then -- stalled for ~0.2s
+				if stallTicks >= 8 then -- Stalled for ~0.15s
 					pcall(function()
-						pp.AssemblyLinearVelocity = Vector3.new(0, 32, 0) + moveDir * 50
+						-- 1. Lift car up and nudge forward past lip/wall
+						pp.CFrame = pp.CFrame + Vector3.new(0, 5.0, 0) + moveDir * 5
+						-- 2. Powerful upward + forward impulse
+						pp.AssemblyLinearVelocity = Vector3.new(0, 36, 0) + moveDir * 75
+						-- 3. Clear any obstacle near the bumper immediately
+						local bumpCenter = pp.Position + axis * 15
+						for _, p in ipairs(workspace:GetPartBoundsInRadius(bumpCenter, 20)) do
+							if isObstacle(p, lastGround) then
+								ghostPart(p)
+							end
+						end
 					end)
 					stallTicks = 0
 				end
@@ -1319,7 +1353,6 @@ local function doRun(manual)
 		lastP = along
 	end)
 
-	local t0 = os.clock()
 	local lastVd, lastGrow = 0, os.clock()
 	while alive() and car.Parent and (manual or (CONFIG.auto and CONFIG.autoRun)) do
 		task.wait(0.25)
@@ -1396,7 +1429,7 @@ local function doSkills()
 				local cash = readCash()
 				if cost <= 0 or cost <= cash * CONFIG.skillShare then
 					pcall(function() Packets.BuySkill:Fire(id) end)
-					task.wait(1.2)
+					task.wait(0.2)
 					local after = readCash()
 					skillOwned[id] = true -- bought now, or already owned before
 					if cost > 0 and cash - after >= cost * 0.9 then
