@@ -216,10 +216,15 @@ local function updatePlayerStats()
 		if rebirthPage then
 			local reqLabel = rebirthPage:FindFirstChild("Details") and rebirthPage.Details:FindFirstChild("LevelProgress") and rebirthPage.Details.LevelProgress:FindFirstChild("Requirement")
 			if reqLabel and reqLabel.Text then
-				local cur, req = reqLabel.Text:match("(%d+)%s*/%s*Level%s*(%d+)")
-				if cur and req then
-					STATE.currentRebirthLevel = tonumber(cur) or STATE.level
-					STATE.rebirthTargetLevel = tonumber(req) or 20
+				local nums = {}
+				for n in reqLabel.Text:gmatch("%d+") do
+					table.insert(nums, tonumber(n))
+				end
+				if #nums >= 2 then
+					STATE.currentRebirthLevel = nums[1]
+					STATE.rebirthTargetLevel = nums[2]
+				elseif #nums == 1 then
+					STATE.rebirthTargetLevel = nums[1]
 				end
 			end
 		end
@@ -230,25 +235,24 @@ end
 
 -- 1. Main Pool Throw Executor (Image 1 "โยน" Button)
 local function executeThrow()
-	local throwBtn = getThrowButton()
-	if not throwBtn or not throwBtn.Visible then
-		-- Fallback: If not near launch zone, move to LaunchZone first
-		local hrp = getHRP()
-		if hrp and (hrp.Position - COORDS.LaunchZone).Magnitude > 20 then
-			safeTeleport(COORDS.LaunchZone)
-			task.wait(0.2)
-			throwBtn = getThrowButton()
-		end
+	local hrp = getHRP()
+	if hrp and (hrp.Position - COORDS.LaunchZone).Magnitude > 15 then
+		hrp.CFrame = CFrame.lookAt(COORDS.LaunchZone + Vector3.new(0, 2.5, 0), COORDS.LaunchZone + Vector3.new(0, 2.5, 50))
+		task.wait(0.25)
 	end
 
-	if throwBtn and throwBtn.Visible then
+	local throwBtn = getThrowButton()
+	if not throwBtn then
+		local hud = getHUD()
+		throwBtn = hud and hud:FindFirstChild("Throw", true)
+	end
+
+	if throwBtn then
 		if CONFIG.throwMode == "Max 100% Charge" and firesignal then
-			-- Hold down to charge to 100%
 			firesignal(throwBtn.MouseButton1Down)
 			task.wait(CONFIG.chargeDuration)
 			firesignal(throwBtn.MouseButton1Up)
 		else
-			-- Instant tap
 			fireButton(throwBtn)
 		end
 		STATE.lastThrowTime = os.time()
@@ -281,7 +285,6 @@ local function getBestLane()
 	local best = COORDS.Lanes[1]
 
 	for _, lane in ipairs(COORDS.Lanes) do
-		-- If player multiplier is at or above the requirement, player qualifies for this lane
 		if currentMult >= lane.multiplier or STATE.level >= (lane.reqRebirth * 5) then
 			best = lane
 		end
@@ -296,42 +299,64 @@ local function executeTrain()
 
 	STATE.activeLaneName = lane.name
 	local hrp = getHRP()
-	if hrp and (hrp.Position - lane.pos).Magnitude > 6 then
-		safeTeleport(lane.pos)
+	if hrp and (hrp.Position - lane.pos).Magnitude > 5 then
+		hrp.CFrame = CFrame.lookAt(lane.pos + Vector3.new(0, 2.5, 0), lane.pos + Vector3.new(0, 2.5, 20))
 	end
 end
 
--- 3. Rebirth Execution
+-- 3. Rebirth Execution (Opens SideMenu & Confirms Rebirth)
 local function executeRebirth()
 	local hud = getHUD()
 	if not hud then return false end
 
-	-- Check Built-in AutoRebirth Toggle on HUD bottom
-	local autoRebirthBtn = hud:FindFirstChild("HUD") and hud.HUD:FindFirstChild("Bottom") and hud.HUD.Bottom:FindFirstChild("AutoRebirth")
-	if autoRebirthBtn and autoRebirthBtn.Visible then
-		fireButton(autoRebirthBtn)
-	end
-
-	-- Direct Confirm on Rebirth Page
-	local rebirthPage = hud:FindFirstChild("Frames") and hud.Frames:FindFirstChild("RebirthOverlay") and hud.Frames.RebirthOverlay:FindFirstChild("RebirthPage")
-	if rebirthPage then
-		local confirmBtn = rebirthPage:FindFirstChild("Confirm")
-		if confirmBtn and confirmBtn.Visible then
-			fireButton(confirmBtn)
-			STATE.lastRebirthTime = os.time()
-			return true
+	pcall(function()
+		-- 1. Click Left SideMenu Rebirth button
+		local sideMenu = hud:FindFirstChild("HUD") and hud.HUD:FindFirstChild("Left") and hud.HUD.Left:FindFirstChild("SideMenu")
+		if sideMenu then
+			local rebSlot = sideMenu:FindFirstChild("RebirthSlot")
+			local rebBtn = rebSlot and rebSlot:FindFirstChild("Rebirth")
+			if rebBtn and rebBtn:IsA("TextButton") then
+				fireButton(rebBtn)
+			end
 		end
-	end
 
-	-- Remote Fallback
-	if NetRequest then
-		pcall(function()
+		-- 2. Open Rebirth Overlay / Page
+		local frames = hud:FindFirstChild("Frames")
+		local overlay = frames and frames:FindFirstChild("RebirthOverlay")
+		local page = overlay and overlay:FindFirstChild("RebirthPage")
+		if overlay then overlay.Visible = true end
+		if page then page.Visible = true end
+
+		-- 3. Click Confirm in RebirthPage
+		task.wait(0.15)
+		local confirmBtn = page and page:FindFirstChild("Confirm")
+		if confirmBtn and confirmBtn:IsA("TextButton") then
+			fireButton(confirmBtn)
+		end
+
+		-- 4. Close Rebirth Page
+		task.wait(0.15)
+		local closeBtn = page and page:FindFirstChild("Close")
+		if closeBtn and closeBtn:IsA("TextButton") then
+			fireButton(closeBtn)
+		elseif overlay then
+			overlay.Visible = false
+		end
+
+		-- 5. Bottom HUD AutoRebirth button
+		local autoRebirthBtn = hud:FindFirstChild("HUD") and hud.HUD:FindFirstChild("Bottom") and hud.HUD.Bottom:FindFirstChild("AutoRebirth")
+		if autoRebirthBtn and autoRebirthBtn:IsA("TextButton") then
+			fireButton(autoRebirthBtn)
+		end
+
+		-- 6. Remote fallback
+		if NetRequest then
 			NetRequest:FireServer("Rebirth")
-		end)
-		return true
-	end
+		end
+	end)
 
-	return false
+	STATE.lastRebirthTime = os.time()
+	return true
 end
 
 -- 4. Stones Shop Auto Buy & Equip
@@ -479,37 +504,32 @@ task.spawn(function()
 
 		-- Master Progression Logic
 		if CONFIG.masterProgression then
-			-- Condition 1: Ready to Rebirth?
+			-- Rebirth handling: if level reached target, trigger rebirth every 3s (non-blocking!)
 			if CONFIG.autoRebirth and STATE.level >= STATE.rebirthTargetLevel then
-				STATE.loopState = "⚡ Rebirthing (" .. tostring(STATE.level) .. "/" .. tostring(STATE.rebirthTargetLevel) .. ")"
-				executeRebirth()
-				task.wait(1.0)
-			else
-				-- Time-based state alternating: Train Skill -> Throw at Pool -> Repeat
-				local cycleStep = loopTick % (CONFIG.progressionCycleTime * 2)
-				if cycleStep < CONFIG.progressionCycleTime then
-					-- Phase A: Train Skill at Best Lane
-					STATE.loopState = "🏋️ Auto Training [" .. STATE.activeLaneName .. "]"
-					executeTrain()
-				else
-					-- Phase B: Throw at Main Pool to Gain Wins
-					STATE.loopState = "🎯 Auto Throwing (Main Pool)"
-					safeTeleport(COORDS.LaunchZone)
-					executeThrow()
+				if os.time() - (STATE.lastRebirthTime or 0) >= 3 then
+					STATE.loopState = "⚡ Rebirthing (" .. tostring(STATE.level) .. "/" .. tostring(STATE.rebirthTargetLevel) .. ")"
+					executeRebirth()
 				end
 			end
-		else
-			-- Independent Standalone Modes
-			if CONFIG.autoTrain then
-				STATE.loopState = "🏋️ Standalone Training"
+
+			-- Dynamic active progression based on level
+			if STATE.level < STATE.rebirthTargetLevel then
+				-- Need more level -> Train in Best Lane
+				STATE.loopState = "🏋️ Auto Training [" .. STATE.activeLaneName .. "]"
 				executeTrain()
-			elseif CONFIG.autoThrow then
-				STATE.loopState = "🎯 Standalone Throwing"
-				safeTeleport(COORDS.LaunchZone)
-				executeThrow()
 			else
-				STATE.loopState = "Idle (Paused)"
+				-- Max Level reached! -> Throw at Main Pool for massive Wins!
+				STATE.loopState = "🎯 Auto Throwing (Main Pool - Max Level)"
+				executeThrow()
 			end
+		elseif CONFIG.autoTrain then
+			STATE.loopState = "🏋️ Standalone Training"
+			executeTrain()
+		elseif CONFIG.autoThrow then
+			STATE.loopState = "🎯 Standalone Throwing"
+			executeThrow()
+		else
+			STATE.loopState = "Idle (Paused)"
 		end
 	end
 end)
