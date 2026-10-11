@@ -41,7 +41,7 @@ local CONFIG = {
 	laneSelection          = "Auto Best", -- "Auto Best", "Lane 0 (+1)", "Lane 2 (4x)", "Lane 4 (10x)", "Lane 6 (20x)", "Lane 75 (30x+)"
 	trainNoclip            = true,
 	autoThrow              = false,
-	throwDelay             = 0.1, -- 10 throws per second (Instant tap, no charge)
+	throwDelay             = 0.8, -- Seconds between throws (Background throw delay to prevent interruption)
 
 	-- Stones & Pets
 	autoBuyBestStone       = true,
@@ -267,7 +267,7 @@ local function triggerZoneTouch(zonePart)
 	end
 end
 
--- Core Instant Throw Tapper (Multi-Engine: firesignal + getconnections + VirtualInput + Remotes)
+-- Core Background Throw Tapper (100% Background - Zero Mouse Hijacking)
 local function tapThrow()
 	local hud = getHUD()
 	local throwBtn = getThrowButton()
@@ -279,62 +279,40 @@ local function tapThrow()
 	if throwBtn then
 		throwBtn.Visible = true
 
-		-- 1. firesignal (Direct signal firing)
-		pcall(function()
-			if firesignal then
-				firesignal(throwBtn.Activated)
-				firesignal(throwBtn.MouseButton1Down)
-				firesignal(throwBtn.MouseButton1Click)
-				firesignal(throwBtn.MouseButton1Up)
-			end
-		end)
+		local triggered = false
 
-		-- 2. getconnections (Direct closure invocation)
-		pcall(function()
-			if getconnections then
-				for _, sig in ipairs({ throwBtn.Activated, throwBtn.MouseButton1Down, throwBtn.MouseButton1Click }) do
-					for _, conn in ipairs(getconnections(sig)) do
-						if conn.Function then
-							task.spawn(conn.Function)
-						elseif conn.Fire then
-							conn:Fire()
+		-- 1. getconnections (Direct Lua closure execution, zero mouse movement)
+		if getconnections then
+			pcall(function()
+				for _, sig in ipairs({ throwBtn.Activated, throwBtn.MouseButton1Click }) do
+					local conns = getconnections(sig)
+					if conns and #conns > 0 then
+						for _, conn in ipairs(conns) do
+							if conn.Function then
+								task.spawn(conn.Function)
+								triggered = true
+							elseif conn.Fire then
+								conn:Fire()
+								triggered = true
+							end
 						end
 					end
 				end
-			end
-		end)
-
-		-- 3. Hardware / OS-level click via VirtualInputManager & VirtualUser
-		local inset = Vector2.zero
-		pcall(function() inset = GuiService:GetGuiInset() end)
-		local pos = throwBtn.AbsolutePosition + (throwBtn.AbsoluteSize / 2) + inset
-		local x = math.floor(pos.X)
-		local y = math.floor(pos.Y)
-
-		local cam = workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
-		if x <= 0 or y <= 0 or x > vp.X or y > vp.Y then
-			x = math.floor(vp.X / 2)
-			y = math.floor(vp.Y * 0.78)
+			end)
 		end
 
-		pcall(function()
-			VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
-			VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
-		end)
-
-		pcall(function()
-			VirtualUser:Button1Down(Vector2.new(x, y), workspace.CurrentCamera.CFrame)
-			VirtualUser:Button1Up(Vector2.new(x, y), workspace.CurrentCamera.CFrame)
-		end)
+		-- 2. firesignal (Universal exploit signal dispatcher, zero mouse movement)
+		if not triggered and firesignal then
+			pcall(function() firesignal(throwBtn.Activated) end)
+			pcall(function() firesignal(throwBtn.MouseButton1Click) end)
+		end
 
 		STATE.lastThrowTime = os.time()
 	end
 
-	-- 4. Network Remote Fallbacks
+	-- 3. Network Remote Fallbacks
 	if NetRequest then
 		pcall(function() NetRequest:FireServer("Throw") end)
-		pcall(function() NetRequest:FireServer("Throw", 1) end)
 		pcall(function() NetRequest:FireServer("Launch") end)
 	end
 end
@@ -356,9 +334,6 @@ local function executeThrow()
 	if lzPart then
 		triggerZoneTouch(lzPart)
 	end
-
-	-- 3. Tap Throw!
-	tapThrow()
 end
 
 -- 2. Training Lanes Resolution (Image 2 Lanes)
@@ -393,9 +368,6 @@ local function executeTrain()
 		hrp.CFrame = CFrame.lookAt(lane.pos + Vector3.new(0, 2.5, 0), lane.pos + Vector3.new(0, 2.5, 20))
 		task.wait(0.15)
 	end
-
-	-- Press Throw button to train!
-	tapThrow()
 end
 
 -- 3. Rebirth Execution (Opens SideMenu & Confirms Rebirth)
@@ -578,13 +550,13 @@ local function checkWorldAdvancement()
 	end)
 end
 
--- ==================== High-Speed Fast Throw / Train Worker ====================
+-- ==================== Dedicated Background Throw Worker ====================
 task.spawn(function()
 	while alive() do
 		if CONFIG.masterProgression or CONFIG.autoTrain or CONFIG.autoThrow then
 			pcall(tapThrow)
 		end
-		task.wait(CONFIG.throwDelay or 0.1)
+		task.wait(CONFIG.throwDelay or 0.8)
 	end
 end)
 
@@ -818,21 +790,21 @@ ProgTab:CreateToggle({
 })
 
 ProgTab:CreateSlider({
-	Name = "Throw Speed (ความเร็วการรัวโยน: ครั้งต่อวินาที)",
-	Range = { 1, 25 },
-	Increment = 1,
-	Suffix = " CPS",
-	CurrentValue = 10,
-	Flag = "ThrowSpeedSlider",
+	Name = "Throw Delay (ความหน่วงการโยนป้องกันการขัดจังหวะ: วินาที)",
+	Range = { 0.2, 2.0 },
+	Increment = 0.1,
+	Suffix = "s",
+	CurrentValue = CONFIG.throwDelay,
+	Flag = "ThrowDelaySlider",
 	Callback = function(val)
-		CONFIG.throwDelay = 1 / math.max(1, val)
+		CONFIG.throwDelay = val
 	end,
 })
 
 ProgTab:CreateButton({
-	Name = "🎯 Test Throw Now (ทดสอบโยน 1 ครั้งทันที)",
+	Name = "🎯 Test Throw Now (ทดสอบโยนเบื้องหลัง 1 ครั้ง)",
 	Callback = function()
-		executeThrow()
+		tapThrow()
 	end,
 })
 
