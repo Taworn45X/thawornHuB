@@ -47,6 +47,10 @@ local GAMES = {
         name = "Anime Dice [UPD 7]",
         file = "games/animedice.lua",
     },
+    [111543903102439] = {
+        name = "+1 Skipping Stones!",
+        file = "games/skippingstones.lua",
+    },
 }
 
 -- Detect active game
