@@ -12,12 +12,13 @@
 --  Engine: Adaptive Auto Progression & Dual-Engine (UI Firesignal + RemoteEvent)
 -- ==============================================================================
 
-local Players           = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService        = game:GetService("RunService")
-local VirtualUser       = game:GetService("VirtualUser")
-local UserInputService  = game:GetService("UserInputService")
-local Lighting          = game:GetService("Lighting")
+local Players              = game:GetService("Players")
+local ReplicatedStorage    = game:GetService("ReplicatedStorage")
+local RunService           = game:GetService("RunService")
+local VirtualUser          = game:GetService("VirtualUser")
+local UserInputService     = game:GetService("UserInputService")
+local VirtualInputManager  = game:GetService("VirtualInputManager")
+local Lighting             = game:GetService("Lighting")
 
 local plr = Players.LocalPlayer
 
@@ -233,37 +234,113 @@ end
 
 -- ==================== Feature Engines ====================
 
+local function triggerZoneTouch(zonePart)
+	local char = getChar()
+	local hrp = getHRP()
+	if not zonePart or not hrp then return end
+
+	pcall(function()
+		if firetouchinterest then
+			firetouchinterest(hrp, zonePart, 0)
+			task.wait(0.03)
+			firetouchinterest(hrp, zonePart, 1)
+		end
+	end)
+
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum:Move(Vector3.new(0, 0, 1))
+		task.wait(0.04)
+		hum:Move(Vector3.new(0, 0, 0))
+	end
+end
+
 -- 1. Main Pool Throw Executor (Image 1 "โยน" Button)
 local function executeThrow()
+	local char = getChar()
 	local hrp = getHRP()
-	if hrp and (hrp.Position - COORDS.LaunchZone).Magnitude > 15 then
-		hrp.CFrame = CFrame.lookAt(COORDS.LaunchZone + Vector3.new(0, 2.5, 0), COORDS.LaunchZone + Vector3.new(0, 2.5, 50))
-		task.wait(0.25)
+	local world = workspace:FindFirstChild("SkippingWorlds") and (workspace.SkippingWorlds:FindFirstChild(STATE.currentWorld) or workspace.SkippingWorlds:FindFirstChild("World1"))
+	local lzPart = world and world:FindFirstChild("LaunchZone")
+
+	-- 1. Ensure position inside LaunchZone facing pool
+	if hrp and (hrp.Position - COORDS.LaunchZone).Magnitude > 12 then
+		hrp.CFrame = CFrame.lookAt(COORDS.LaunchZone + Vector3.new(0, 2.5, 2.0), COORDS.LaunchZone + Vector3.new(0, 2.5, 50))
+		task.wait(0.2)
 	end
 
+	-- 2. Trigger zone touch
+	if lzPart then
+		triggerZoneTouch(lzPart)
+	end
+
+	-- 3. Resolve Throw Button
 	local throwBtn = getThrowButton()
 	if not throwBtn then
 		local hud = getHUD()
 		throwBtn = hud and hud:FindFirstChild("Throw", true)
 	end
 
+	-- 4. Execute Click / Hold on Throw Button
 	if throwBtn then
-		if CONFIG.throwMode == "Max 100% Charge" and firesignal then
-			firesignal(throwBtn.MouseButton1Down)
-			task.wait(CONFIG.chargeDuration)
-			firesignal(throwBtn.MouseButton1Up)
-		else
-			fireButton(throwBtn)
+		throwBtn.Visible = true
+
+		local pos = throwBtn.AbsolutePosition + (throwBtn.AbsoluteSize / 2)
+		local x = math.floor(pos.X)
+		local y = math.floor(pos.Y)
+
+		-- Viewport fallback if bounds invalid
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+		if x <= 0 or y <= 0 or x > vp.X or y > vp.Y then
+			x = math.floor(vp.X / 2)
+			y = math.floor(vp.Y * 0.78)
 		end
+
+		local chargeSec = (CONFIG.throwMode == "Max 100% Charge") and CONFIG.chargeDuration or 0.1
+
+		-- A. VirtualInputManager (Hardware OS-level click directly into Roblox)
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+		end)
+		-- B. VirtualUser
+		pcall(function()
+			VirtualUser:Button1Down(Vector2.new(x, y), workspace.CurrentCamera.CFrame)
+		end)
+		-- C. firesignal MouseButton1Down
+		pcall(function()
+			if firesignal then
+				firesignal(throwBtn.MouseButton1Down, x, y)
+			end
+		end)
+
+		-- Hold down charge
+		task.wait(chargeSec)
+
+		-- Release
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+		end)
+		pcall(function()
+			VirtualUser:Button1Up(Vector2.new(x, y), workspace.CurrentCamera.CFrame)
+		end)
+		pcall(function()
+			if firesignal then
+				firesignal(throwBtn.MouseButton1Up, x, y)
+				firesignal(throwBtn.Activated)
+				firesignal(throwBtn.MouseButton1Click)
+			end
+		end)
+
 		STATE.lastThrowTime = os.time()
 		return true
 	end
 
-	-- Secondary Fallback: RemoteEvent call
+	-- 5. Remote Fallback: multiple standard actions
 	if NetRequest then
-		pcall(function()
-			NetRequest:FireServer("Throw", 1.0)
-		end)
+		pcall(function() NetRequest:FireServer("Throw", 1.0) end)
+		pcall(function() NetRequest:FireServer("Throw") end)
+		pcall(function() NetRequest:FireServer("Launch", 1.0) end)
+		pcall(function() NetRequest:FireServer("ThrowStone") end)
 		return true
 	end
 
@@ -733,6 +810,13 @@ ProgTab:CreateSlider({
 	Flag = "ChargeDurationSlider",
 	Callback = function(val)
 		CONFIG.chargeDuration = val
+	end,
+})
+
+ProgTab:CreateButton({
+	Name = "🎯 Test Throw Now (ทดสอบโยน 1 ครั้งทันที)",
+	Callback = function()
+		executeThrow()
 	end,
 })
 
