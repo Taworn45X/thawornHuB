@@ -18,6 +18,7 @@ local RunService           = game:GetService("RunService")
 local VirtualUser          = game:GetService("VirtualUser")
 local UserInputService     = game:GetService("UserInputService")
 local VirtualInputManager  = game:GetService("VirtualInputManager")
+local GuiService           = game:GetService("GuiService")
 local Lighting             = game:GetService("Lighting")
 
 local plr = Players.LocalPlayer
@@ -35,16 +36,12 @@ local CONFIG = {
 	targetRebirthLevel     = 20, -- Level threshold to trigger Rebirth
 	autoRebirth            = true,
 	
-	-- Auto Training (Lanes in Image 2)
+	-- Auto Throw & Train
 	autoTrain              = false,
 	laneSelection          = "Auto Best", -- "Auto Best", "Lane 0 (+1)", "Lane 2 (4x)", "Lane 4 (10x)", "Lane 6 (20x)", "Lane 75 (30x+)"
 	trainNoclip            = true,
-
-	-- Auto Throw (Main Pool in Image 1)
 	autoThrow              = false,
-	throwMode              = "Max 100% Charge", -- "Max 100% Charge", "Fast Instant Tap"
-	chargeDuration         = 1.0, -- Seconds to hold throw button for 100% charge
-	throwDelay             = 0.3,
+	throwDelay             = 0.1, -- 10 throws per second (Instant tap, no charge)
 
 	-- Stones & Pets
 	autoBuyBestStone       = true,
@@ -136,7 +133,22 @@ local function fireButton(btn)
 	pcall(function()
 		if firesignal then
 			firesignal(btn.Activated)
+			firesignal(btn.MouseButton1Down)
 			firesignal(btn.MouseButton1Click)
+			firesignal(btn.MouseButton1Up)
+		end
+	end)
+	pcall(function()
+		if getconnections then
+			for _, sig in ipairs({ btn.Activated, btn.MouseButton1Down, btn.MouseButton1Click }) do
+				for _, conn in ipairs(getconnections(sig)) do
+					if conn.Function then
+						task.spawn(conn.Function)
+					elseif conn.Fire then
+						conn:Fire()
+					end
+				end
+			end
 		end
 	end)
 	return true
@@ -255,6 +267,78 @@ local function triggerZoneTouch(zonePart)
 	end
 end
 
+-- Core Instant Throw Tapper (Multi-Engine: firesignal + getconnections + VirtualInput + Remotes)
+local function tapThrow()
+	local hud = getHUD()
+	local throwBtn = getThrowButton()
+	if not throwBtn then
+		local pgui = plr:FindFirstChild("PlayerGui")
+		throwBtn = (hud and hud:FindFirstChild("Throw", true)) or (pgui and pgui:FindFirstChild("Throw", true))
+	end
+
+	if throwBtn then
+		throwBtn.Visible = true
+
+		-- 1. firesignal (Direct signal firing)
+		pcall(function()
+			if firesignal then
+				firesignal(throwBtn.Activated)
+				firesignal(throwBtn.MouseButton1Down)
+				firesignal(throwBtn.MouseButton1Click)
+				firesignal(throwBtn.MouseButton1Up)
+			end
+		end)
+
+		-- 2. getconnections (Direct closure invocation)
+		pcall(function()
+			if getconnections then
+				for _, sig in ipairs({ throwBtn.Activated, throwBtn.MouseButton1Down, throwBtn.MouseButton1Click }) do
+					for _, conn in ipairs(getconnections(sig)) do
+						if conn.Function then
+							task.spawn(conn.Function)
+						elseif conn.Fire then
+							conn:Fire()
+						end
+					end
+				end
+			end
+		end)
+
+		-- 3. Hardware / OS-level click via VirtualInputManager & VirtualUser
+		local inset = Vector2.zero
+		pcall(function() inset = GuiService:GetGuiInset() end)
+		local pos = throwBtn.AbsolutePosition + (throwBtn.AbsoluteSize / 2) + inset
+		local x = math.floor(pos.X)
+		local y = math.floor(pos.Y)
+
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+		if x <= 0 or y <= 0 or x > vp.X or y > vp.Y then
+			x = math.floor(vp.X / 2)
+			y = math.floor(vp.Y * 0.78)
+		end
+
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+		end)
+
+		pcall(function()
+			VirtualUser:Button1Down(Vector2.new(x, y), workspace.CurrentCamera.CFrame)
+			VirtualUser:Button1Up(Vector2.new(x, y), workspace.CurrentCamera.CFrame)
+		end)
+
+		STATE.lastThrowTime = os.time()
+	end
+
+	-- 4. Network Remote Fallbacks
+	if NetRequest then
+		pcall(function() NetRequest:FireServer("Throw") end)
+		pcall(function() NetRequest:FireServer("Throw", 1) end)
+		pcall(function() NetRequest:FireServer("Launch") end)
+	end
+end
+
 -- 1. Main Pool Throw Executor (Image 1 "โยน" Button)
 local function executeThrow()
 	local char = getChar()
@@ -265,7 +349,7 @@ local function executeThrow()
 	-- 1. Ensure position inside LaunchZone facing pool
 	if hrp and (hrp.Position - COORDS.LaunchZone).Magnitude > 12 then
 		hrp.CFrame = CFrame.lookAt(COORDS.LaunchZone + Vector3.new(0, 2.5, 2.0), COORDS.LaunchZone + Vector3.new(0, 2.5, 50))
-		task.wait(0.2)
+		task.wait(0.15)
 	end
 
 	-- 2. Trigger zone touch
@@ -273,78 +357,8 @@ local function executeThrow()
 		triggerZoneTouch(lzPart)
 	end
 
-	-- 3. Resolve Throw Button
-	local throwBtn = getThrowButton()
-	if not throwBtn then
-		local hud = getHUD()
-		throwBtn = hud and hud:FindFirstChild("Throw", true)
-	end
-
-	-- 4. Execute Click / Hold on Throw Button
-	if throwBtn then
-		throwBtn.Visible = true
-
-		local pos = throwBtn.AbsolutePosition + (throwBtn.AbsoluteSize / 2)
-		local x = math.floor(pos.X)
-		local y = math.floor(pos.Y)
-
-		-- Viewport fallback if bounds invalid
-		local cam = workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
-		if x <= 0 or y <= 0 or x > vp.X or y > vp.Y then
-			x = math.floor(vp.X / 2)
-			y = math.floor(vp.Y * 0.78)
-		end
-
-		local chargeSec = (CONFIG.throwMode == "Max 100% Charge") and CONFIG.chargeDuration or 0.1
-
-		-- A. VirtualInputManager (Hardware OS-level click directly into Roblox)
-		pcall(function()
-			VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
-		end)
-		-- B. VirtualUser
-		pcall(function()
-			VirtualUser:Button1Down(Vector2.new(x, y), workspace.CurrentCamera.CFrame)
-		end)
-		-- C. firesignal MouseButton1Down
-		pcall(function()
-			if firesignal then
-				firesignal(throwBtn.MouseButton1Down, x, y)
-			end
-		end)
-
-		-- Hold down charge
-		task.wait(chargeSec)
-
-		-- Release
-		pcall(function()
-			VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
-		end)
-		pcall(function()
-			VirtualUser:Button1Up(Vector2.new(x, y), workspace.CurrentCamera.CFrame)
-		end)
-		pcall(function()
-			if firesignal then
-				firesignal(throwBtn.MouseButton1Up, x, y)
-				firesignal(throwBtn.Activated)
-				firesignal(throwBtn.MouseButton1Click)
-			end
-		end)
-
-		STATE.lastThrowTime = os.time()
-		return true
-	end
-
-	-- 5. Remote Fallback: multiple standard actions
-	if NetRequest then
-		pcall(function() NetRequest:FireServer("Throw", 1.0) end)
-		pcall(function() NetRequest:FireServer("Throw") end)
-		pcall(function() NetRequest:FireServer("Launch", 1.0) end)
-		pcall(function() NetRequest:FireServer("ThrowStone") end)
-		return true
-	end
-
-	return false
+	-- 3. Tap Throw!
+	tapThrow()
 end
 
 -- 2. Training Lanes Resolution (Image 2 Lanes)
@@ -357,7 +371,6 @@ local function getBestLane()
 		end
 	end
 
-	-- Auto Best: Determine based on current multiplier / rebirths / level
 	local currentMult = STATE.multiplier or 1
 	local best = COORDS.Lanes[1]
 
@@ -378,7 +391,11 @@ local function executeTrain()
 	local hrp = getHRP()
 	if hrp and (hrp.Position - lane.pos).Magnitude > 5 then
 		hrp.CFrame = CFrame.lookAt(lane.pos + Vector3.new(0, 2.5, 0), lane.pos + Vector3.new(0, 2.5, 20))
+		task.wait(0.15)
 	end
+
+	-- Press Throw button to train!
+	tapThrow()
 end
 
 -- 3. Rebirth Execution (Opens SideMenu & Confirms Rebirth)
@@ -560,6 +577,16 @@ local function checkWorldAdvancement()
 		end
 	end)
 end
+
+-- ==================== High-Speed Fast Throw / Train Worker ====================
+task.spawn(function()
+	while alive() do
+		if CONFIG.masterProgression or CONFIG.autoTrain or CONFIG.autoThrow then
+			pcall(tapThrow)
+		end
+		task.wait(CONFIG.throwDelay or 0.1)
+	end
+end)
 
 -- ==================== Main Progression Loop Engine ====================
 task.spawn(function()
@@ -790,26 +817,15 @@ ProgTab:CreateToggle({
 	end,
 })
 
-ProgTab:CreateDropdown({
-	Name = "Throw Charge Mode (โหมดการชาร์จโยน)",
-	Options = { "Max 100% Charge", "Fast Instant Tap" },
-	CurrentOption = { CONFIG.throwMode },
-	MultipleOptions = false,
-	Flag = "ThrowModeDropdown",
-	Callback = function(opt)
-		CONFIG.throwMode = typeof(opt) == "table" and opt[1] or opt
-	end,
-})
-
 ProgTab:CreateSlider({
-	Name = "Hold Charge Duration (เวลาชาร์จ 100% เกจ: วินาที)",
-	Range = { 0.2, 2.0 },
-	Increment = 0.1,
-	Suffix = "s",
-	CurrentValue = CONFIG.chargeDuration,
-	Flag = "ChargeDurationSlider",
+	Name = "Throw Speed (ความเร็วการรัวโยน: ครั้งต่อวินาที)",
+	Range = { 1, 25 },
+	Increment = 1,
+	Suffix = " CPS",
+	CurrentValue = 10,
+	Flag = "ThrowSpeedSlider",
 	Callback = function(val)
-		CONFIG.chargeDuration = val
+		CONFIG.throwDelay = 1 / math.max(1, val)
 	end,
 })
 
