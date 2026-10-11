@@ -41,7 +41,7 @@ local CONFIG = {
 	laneSelection          = "Auto Best", -- "Auto Best", "Lane 0 (+1)", "Lane 2 (4x)", "Lane 4 (10x)", "Lane 6 (20x)", "Lane 75 (30x+)"
 	trainNoclip            = true,
 	autoThrow              = false,
-	throwDelay             = 0.8, -- Seconds between throws (Background throw delay to prevent interruption)
+	throwDelay             = 0.5, -- Seconds between throws (Responsive background cadence)
 
 	-- Stones & Pets
 	autoBuyBestStone       = true,
@@ -73,6 +73,8 @@ local STATE = {
 	skill                  = "0 / 10",
 	totalSkill             = 0,
 	multiplier             = 1,
+	rebirths               = 0,
+	wins                   = 0,
 	rebirthTargetLevel     = 20,
 	currentRebirthLevel    = 1,
 	activeLaneName         = "Auto Detect",
@@ -224,7 +226,29 @@ local function updatePlayerStats()
 			end
 		end
 
-		-- Rebirth Requirement
+		-- Rebirths & Wins from FriendBoost stats (Bottom Left HUD)
+		local fb = hud:FindFirstChild("HUD") and hud.HUD:FindFirstChild("FriendBoost")
+		local stats = fb and fb:FindFirstChild("Stats")
+		if stats then
+			local rebAmt = stats:FindFirstChild("Rebirths") and stats.Rebirths:FindFirstChild("Amount")
+			if rebAmt and rebAmt.Text then
+				local r = rebAmt.Text:match("%d+")
+				if r then STATE.rebirths = tonumber(r) end
+			end
+			local winAmt = stats:FindFirstChild("Wins") and stats.Wins:FindFirstChild("Amount")
+			if winAmt and winAmt.Text then
+				STATE.wins = parseNumber(winAmt.Text)
+			end
+		end
+
+		-- Rebirth count fallback from multiplier
+		if not STATE.rebirths or STATE.rebirths == 0 then
+			if STATE.multiplier and STATE.multiplier > 1 then
+				STATE.rebirths = STATE.multiplier - 1
+			end
+		end
+
+		-- Rebirth Requirement from Overlay if open
 		local rebirthPage = hud:FindFirstChild("Frames") and hud.Frames:FindFirstChild("RebirthOverlay") and hud.Frames.RebirthOverlay:FindFirstChild("RebirthPage")
 		if rebirthPage then
 			local reqLabel = rebirthPage:FindFirstChild("Details") and rebirthPage.Details:FindFirstChild("LevelProgress") and rebirthPage.Details.LevelProgress:FindFirstChild("Requirement")
@@ -240,6 +264,12 @@ local function updatePlayerStats()
 					STATE.rebirthTargetLevel = nums[1]
 				end
 			end
+		end
+
+		-- Dynamic Rebirth Target Level fallback: (Rebirths + 1) * 20
+		local expectedTarget = ((STATE.rebirths or 0) + 1) * 20
+		if not STATE.rebirthTargetLevel or STATE.rebirthTargetLevel < expectedTarget then
+			STATE.rebirthTargetLevel = expectedTarget
 		end
 	end)
 end
@@ -279,33 +309,35 @@ local function tapThrow()
 	if throwBtn then
 		throwBtn.Visible = true
 
-		local triggered = false
+		-- 1. firesignal on all click signals (Instant & Background)
+		pcall(function()
+			if firesignal then
+				firesignal(throwBtn.Activated)
+				firesignal(throwBtn.MouseButton1Click)
+				firesignal(throwBtn.MouseButton1Down)
+				task.delay(0.03, function()
+					pcall(function() firesignal(throwBtn.MouseButton1Up) end)
+				end)
+			end
+		end)
 
-		-- 1. getconnections (Direct Lua closure execution, zero mouse movement)
-		if getconnections then
-			pcall(function()
-				for _, sig in ipairs({ throwBtn.Activated, throwBtn.MouseButton1Click }) do
+		-- 2. getconnections (Direct closure invocation on all signals)
+		pcall(function()
+			if getconnections then
+				for _, sig in ipairs({ throwBtn.Activated, throwBtn.MouseButton1Click, throwBtn.MouseButton1Down }) do
 					local conns = getconnections(sig)
 					if conns and #conns > 0 then
 						for _, conn in ipairs(conns) do
 							if conn.Function then
 								task.spawn(conn.Function)
-								triggered = true
 							elseif conn.Fire then
 								conn:Fire()
-								triggered = true
 							end
 						end
 					end
 				end
-			end)
-		end
-
-		-- 2. firesignal (Universal exploit signal dispatcher, zero mouse movement)
-		if not triggered and firesignal then
-			pcall(function() firesignal(throwBtn.Activated) end)
-			pcall(function() firesignal(throwBtn.MouseButton1Click) end)
-		end
+			end
+		end)
 
 		STATE.lastThrowTime = os.time()
 	end
@@ -346,11 +378,16 @@ local function getBestLane()
 		end
 	end
 
-	local currentMult = STATE.multiplier or 1
-	local best = COORDS.Lanes[1]
+	-- Current Rebirths of player (ONLY REBIRTHS UNLOCK LANES)
+	local reb = STATE.rebirths or 0
+	if reb <= 0 and STATE.multiplier then
+		reb = math.max(0, (STATE.multiplier or 1) - 1)
+	end
+
+	local best = COORDS.Lanes[1] -- Lane 0 (+1, requires 0 rebirths)
 
 	for _, lane in ipairs(COORDS.Lanes) do
-		if currentMult >= lane.multiplier or STATE.level >= (lane.reqRebirth * 5) then
+		if reb >= lane.reqRebirth then
 			best = lane
 		end
 	end
@@ -430,36 +467,49 @@ local function scanAndUpgradeStones()
 	local hud = getHUD()
 	if not hud then return end
 
+	-- 1. Scan Stones Shop to Buy & Equip
 	local shop = hud:FindFirstChild("Frames") and hud.Frames:FindFirstChild("ShopOverlay") and hud.Frames.ShopOverlay:FindFirstChild("StonesShop")
-	local itemsFrame = shop and shop:FindFirstChild("Content") or (shop and shop:FindFirstChild("Items"))
-	if not itemsFrame then
-		-- Search descendants for stones cards
-		itemsFrame = shop
-	end
+	local itemsFrame = shop and (shop:FindFirstChild("Cards") or shop:FindFirstChild("Content") or shop:FindFirstChild("Items") or shop)
+	if itemsFrame then
+		pcall(function()
+			local bestEquipBtn = nil
+			local bestBuyBtn = nil
 
-	if not itemsFrame then return end
-
-	pcall(function()
-		local bestEquipBtn = nil
-		local bestBuyBtn = nil
-
-		for _, item in ipairs(itemsFrame:GetDescendants()) do
-			if item:IsA("TextButton") and item.Name == "PurchaseOrEquip" and item.Visible then
-				local txt = item.Text:upper()
-				if txt:find("EQUIP") and not txt:find("EQUIPPED") then
-					bestEquipBtn = item
-				elseif txt:find("BUY") then
-					bestBuyBtn = item
+			for _, item in ipairs(itemsFrame:GetDescendants()) do
+				if item:IsA("TextButton") and item.Name == "PurchaseOrEquip" then
+					local txt = item.Text:upper()
+					if txt:find("EQUIP") and not txt:find("EQUIPPED") then
+						bestEquipBtn = item
+					elseif txt:find("BUY") then
+						bestBuyBtn = item
+					end
 				end
 			end
-		end
 
-		if CONFIG.autoBuyBestStone and bestBuyBtn then
-			fireButton(bestBuyBtn)
-		end
+			if CONFIG.autoBuyBestStone and bestBuyBtn then
+				fireButton(bestBuyBtn)
+			end
 
-		if CONFIG.autoEquipBestStone and bestEquipBtn then
-			fireButton(bestEquipBtn)
+			if CONFIG.autoEquipBestStone and bestEquipBtn then
+				fireButton(bestEquipBtn)
+			end
+		end)
+	end
+
+	-- 2. Scan Stones Inventory to Equip
+	pcall(function()
+		local inv = hud:FindFirstChild("Frames") and hud.Frames:FindFirstChild("InventoryOverlay") and hud.Frames.InventoryOverlay:FindFirstChild("InventoryPage")
+		local stonesInv = inv and inv:FindFirstChild("StonesPage")
+		if stonesInv then
+			for _, item in ipairs(stonesInv:GetDescendants()) do
+				if item:IsA("TextButton") and (item.Name == "Equip" or item.Name == "PurchaseOrEquip") then
+					local txt = item.Text:upper()
+					if txt:find("EQUIP") and not txt:find("EQUIPPED") then
+						fireButton(item)
+						break
+					end
+				end
+			end
 		end
 	end)
 end
@@ -556,7 +606,7 @@ task.spawn(function()
 		if CONFIG.masterProgression or CONFIG.autoTrain or CONFIG.autoThrow then
 			pcall(tapThrow)
 		end
-		task.wait(CONFIG.throwDelay or 0.8)
+		task.wait(CONFIG.throwDelay or 0.5)
 	end
 end)
 
