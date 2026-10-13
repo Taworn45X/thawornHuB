@@ -284,7 +284,7 @@ function DumperEngine:StartDump(win)
             Decompile = DEVSUITE_CONFIG.dumper.decompile,
             DecompileScripts = DEVSUITE_CONFIG.dumper.decompile,
             RemovePlayerCharacters = DEVSUITE_CONFIG.dumper.removeCharacters,
-            IsolateNil = DEVSUITE_CONFIG.dumper.isolateNil,
+            NilInstances = DEVSUITE_CONFIG.dumper.isolateNil,
             BoostFPS = DEVSUITE_CONFIG.dumper.boostFPS,
             SavePlayers = false,
             FilePath = DEVSUITE_CONFIG.dumper.fileName
