@@ -4,7 +4,9 @@
 --  Connects Roblox Game Instance to Local Antigravity MCP Server (Rojo-Style)
 -- ==============================================================================
 
-local CANDIDATE_HOSTS = { "127.0.0.1", "192.168.10.155" }
+local _ENV = (getgenv and getgenv()) or _G or shared
+local bridgeOverrides = _ENV.THAWORN_BRIDGE_CONFIG or {}
+local CANDIDATE_HOSTS = bridgeOverrides.Hosts or { "192.168.10.79", "10.0.2.2", "127.0.0.1", "192.168.10.155" }
 local currentHostIdx = 1
 
 local BRIDGE_CONFIG = {
@@ -12,8 +14,6 @@ local BRIDGE_CONFIG = {
     POLL_INTERVAL = 0.25, -- 250ms
     HEARTBEAT_INTERVAL = 2.0
 }
-
-local _ENV = (getgenv and getgenv()) or _G or shared
 
 -- Sweep older bridge instance
 if _ENV.__ROBLOX_BRIDGE_ACTIVE then
@@ -214,7 +214,7 @@ end
 --  4. MAIN DISPATCHER LOOP
 -- ------------------------------------------------------------------------------
 task.spawn(function()
-    notify("🛰️ LiveBridge Connecting to " .. BRIDGE_CONFIG.HOST .. ":" .. BRIDGE_CONFIG.PORT)
+    notify("🛰️ LiveBridge Connecting to " .. getBaseUrl())
     local lastHeartbeat = 0
     local fps = 60
 

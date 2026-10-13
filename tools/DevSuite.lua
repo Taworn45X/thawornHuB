@@ -342,6 +342,94 @@ local function launchDarkDex()
 end
 
 -- ------------------------------------------------------------------------------
+--  6b. AUTODUMP V2 LAUNCHER (AI Snapshot & Chunked Relay)
+-- ------------------------------------------------------------------------------
+local function launchAutoDumpV2(win, readout)
+    task.spawn(function()
+        if win then win:SetStatus("LAUNCHING AUTODUMP V2...") end
+        if readout and readout.set then
+            readout:set({
+                "Target: AutoDump v2 Relay",
+                "Status: Locating script..."
+            })
+        end
+
+        local dumpCode
+        local candidates = {
+            "tools/AutoDump.lua",
+            "scripts/tools/AutoDump.lua",
+            "AutoDump.lua"
+        }
+        for _, path in ipairs(candidates) do
+            if isfile(path) then
+                local ok, src = pcall(readfile, path)
+                if ok and src and #src > 0 then
+                    dumpCode = src
+                    break
+                end
+            end
+        end
+
+        if not dumpCode then
+            local ok, res = pcall(function()
+                return game:HttpGet("https://raw.githubusercontent.com/Taworn45X/thawornHuB/main/tools/AutoDump.lua?t=" .. os.time(), false)
+            end)
+            if ok and res and #res > 0 then dumpCode = res end
+        end
+
+        if dumpCode then
+            local chunk, compileErr = loadstring(dumpCode, "@AutoDumpV2")
+            if chunk then
+                if win then win:SetStatus("AUTODUMP V2 ACTIVE...") end
+                if readout and readout.set then
+                    readout:set({
+                        "Target: AutoDump v2 Relay",
+                        "Status: Running scan & uploader..."
+                    })
+                end
+                local okRun, runErr = pcall(chunk)
+                if okRun then
+                    if win then win:SetStatus("AUTODUMP V2 COMPLETED") end
+                    if readout and readout.set then
+                        readout:set({
+                            "Target: AutoDump v2 Relay",
+                            "Status: Finished successfully"
+                        })
+                    end
+                else
+                    warn("[DevSuite] AutoDump runtime error: " .. tostring(runErr))
+                    if win then win:SetStatus("AUTODUMP RUN ERROR") end
+                    if readout and readout.set then
+                        readout:set({
+                            "Target: AutoDump v2 Relay",
+                            "Status: Error: " .. tostring(runErr):sub(1, 40)
+                        })
+                    end
+                end
+            else
+                warn("[DevSuite] AutoDump compile error: " .. tostring(compileErr))
+                if win then win:SetStatus("AUTODUMP SYNTAX ERROR") end
+                if readout and readout.set then
+                    readout:set({
+                        "Target: AutoDump v2 Relay",
+                        "Status: Syntax error in file"
+                    })
+                end
+            end
+        else
+            warn("[DevSuite] Could not find or download AutoDump.lua")
+            if win then win:SetStatus("AUTODUMP LOAD FAILED") end
+            if readout and readout.set then
+                readout:set({
+                    "Target: AutoDump v2 Relay",
+                    "Status: Download/File failed"
+                })
+            end
+        end
+    end)
+end
+
+-- ------------------------------------------------------------------------------
 --  7. QUICK SCANNER ENGINE
 -- ------------------------------------------------------------------------------
 local function runQuickScan(scanType, readout)
@@ -458,7 +546,7 @@ cardDumpOpts:Toggle("Isolate Nil Instances", false, function(v)
     DEVSUITE_CONFIG.dumper.isolateNil = v
 end, "Dump objects hidden outside DataModel")
 
-local cardDumpExec = pageDumper:Card("SAVE FILE (.RBXL)", 2)
+local cardDumpExec = pageDumper:Card("SAVE FILE (.RBXL) & SNAPSHOT", 2)
 cardDumpExec:Label("Saves to executor workspace folder")
 cardDumpExec:Button("START DUMP (.rbxl)", function()
     DumperEngine:StartDump(win)
@@ -469,6 +557,11 @@ readoutDump:set({
     "Target: " .. DEVSUITE_CONFIG.dumper.fileName,
     "Status: " .. DumperEngine.statusText
 })
+
+cardDumpExec:Label("AI Snapshot & Relay Engine:")
+cardDumpExec:Button("RUN AUTODUMP v2", function()
+    launchAutoDumpV2(win, readoutDump)
+end, UI.theme.good)
 
 -- ─── TAB 4: SCANNER ──────────────────────────────────────────────────────────
 local pageScan = win:Page("SCANNER", UI.icon.bolt)
@@ -498,6 +591,7 @@ _ENV.__LAB_DEVSUITE = {
     window = win,
     spy = SpyEngine,
     dumper = DumperEngine,
+    autodump = function() launchAutoDumpV2(win, readoutDump) end,
     destroy = function()
         if SpyEngine.hooked then SpyEngine:Stop() end
         if win and win.Destroy then pcall(win.Destroy, win) end

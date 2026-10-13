@@ -9,10 +9,11 @@ local Config = {
     MaxNodes = 0, MaxCaptureSeconds = 0, DecompileTimeout = 5,
     ReadSources = true, SaveBytecode = true, IncludeNil = true,
     IncludeLoadedModules = true, IncludeScripts = true, SettleSeconds = 1,
-    ChunkBytes = 131072, Retries = 3,
+    ChunkBytes = 131072, Retries = 3, ShowHUD = true,
     SchemaUrl = "https://raw.githubusercontent.com/Taworn45X/thawornHuB/main/tools/AutoDumpPropertySchema.json",
     ApiUrl = "https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/API-Dump.json",
 }
+
 for key, value in pairs(ENV.THAWORN_AUTODUMP_CONFIG or {}) do Config[key] = value end
 local HttpService = game:GetService("HttpService")
 local requestFn = (syn and syn.request) or (http and http.request) or http_request or request
@@ -43,12 +44,166 @@ local function adler32(data)
     end
     return b * 65536 + a
 end
+local activeHUD = nil
+local function createProgressHUD()
+    if Config.ShowHUD == false then return nil end
+    local hud = {active = false}
+    pcall(function()
+        local parent = (gethui and gethui())
+        if not parent then
+            local ok, core = pcall(game.GetService, game, "CoreGui")
+            if ok and core then parent = core end
+        end
+        if not parent then
+            local ok, plrs = pcall(game.GetService, game, "Players")
+            local lp = ok and plrs and plrs.LocalPlayer
+            if lp then parent = lp:FindFirstChild("PlayerGui") end
+        end
+        if not parent then return end
+
+        local sg = Instance.new("ScreenGui")
+        sg.Name = "ThawornAutoDumpHUD"
+        sg.ResetOnSpawn = false
+        pcall(function() sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
+
+        local frame = Instance.new("Frame")
+        frame.Name = "Main"
+        frame.AnchorPoint = Vector2.new(0.5, 0)
+        frame.Position = UDim2.new(0.5, 0, 0, 18)
+        frame.Size = UDim2.new(0, 310, 0, 72)
+        frame.BackgroundColor3 = Color3.fromRGB(18, 16, 26)
+        frame.BackgroundTransparency = 0.12
+        frame.BorderSizePixel = 0
+        frame.Parent = sg
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 10)
+        corner.Parent = frame
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.fromRGB(168, 85, 247)
+        stroke.Thickness = 1.2
+        stroke.Transparency = 0.3
+        stroke.Parent = frame
+
+        local title = Instance.new("TextLabel")
+        title.Name = "Title"
+        title.Position = UDim2.new(0, 14, 0, 10)
+        title.Size = UDim2.new(0, 130, 0, 16)
+        title.BackgroundTransparency = 1
+        title.Font = Enum.Font.GothamBold
+        title.Text = "⚡ AutoDump v2"
+        title.TextColor3 = Color3.fromRGB(216, 180, 254)
+        title.TextSize = 13
+        title.TextXAlignment = Enum.TextXAlignment.Left
+        title.Parent = frame
+
+        local sub = Instance.new("TextLabel")
+        sub.Name = "Sub"
+        sub.Position = UDim2.new(1, -14, 0, 11)
+        sub.AnchorPoint = Vector2.new(1, 0)
+        sub.Size = UDim2.new(0, 150, 0, 14)
+        sub.BackgroundTransparency = 1
+        sub.Font = Enum.Font.Gotham
+        sub.Text = "Starting..."
+        sub.TextColor3 = Color3.fromRGB(156, 163, 175)
+        sub.TextSize = 10
+        sub.TextXAlignment = Enum.TextXAlignment.Right
+        sub.Parent = frame
+
+        local status = Instance.new("TextLabel")
+        status.Name = "Status"
+        status.Position = UDim2.new(0, 14, 0, 29)
+        status.Size = UDim2.new(1, -28, 0, 15)
+        status.BackgroundTransparency = 1
+        status.Font = Enum.Font.GothamMedium
+        status.Text = "Preparing capture..."
+        status.TextColor3 = Color3.fromRGB(243, 244, 246)
+        status.TextSize = 11
+        status.TextXAlignment = Enum.TextXAlignment.Left
+        status.Parent = frame
+
+        local barBg = Instance.new("Frame")
+        barBg.Name = "BarBg"
+        barBg.Position = UDim2.new(0, 14, 0, 50)
+        barBg.Size = UDim2.new(1, -28, 0, 6)
+        barBg.BackgroundColor3 = Color3.fromRGB(35, 30, 50)
+        barBg.BorderSizePixel = 0
+        barBg.Parent = frame
+
+        local barCorner = Instance.new("UICorner")
+        barCorner.CornerRadius = UDim.new(0, 3)
+        barCorner.Parent = barBg
+
+        local barFill = Instance.new("Frame")
+        barFill.Name = "BarFill"
+        barFill.Position = UDim2.new(0, 0, 0, 0)
+        barFill.Size = UDim2.new(0, 0, 1, 0)
+        barFill.BackgroundColor3 = Color3.fromRGB(168, 85, 247)
+        barFill.BorderSizePixel = 0
+        barFill.Parent = barBg
+
+        local fillCorner = Instance.new("UICorner")
+        fillCorner.CornerRadius = UDim.new(0, 3)
+        fillCorner.Parent = barFill
+
+        sg.Parent = parent
+        hud.gui = sg
+        hud.frame = frame
+        hud.status = status
+        hud.sub = sub
+        hud.barFill = barFill
+        hud.active = true
+    end)
+
+    function hud:Update(statusText, current, total, subText)
+        if not self.active then return end
+        pcall(function()
+            if statusText and self.status then self.status.Text = tostring(statusText) end
+            if subText and self.sub then self.sub.Text = tostring(subText) end
+            if current and total and total > 0 and self.barFill then
+                local pct = math.clamp(current / total, 0, 1)
+                self.barFill.Size = UDim2.new(pct, 0, 1, 0)
+            end
+        end)
+    end
+
+    function hud:Finish(dumpId, duration)
+        if not self.active then return end
+        pcall(function()
+            if self.status then
+                self.status.Text = "✅ Snapshot Complete"
+                self.status.TextColor3 = Color3.fromRGB(74, 222, 128)
+            end
+            if self.sub then
+                local dur = duration or 0
+                self.sub.Text = string.format("%.1fs | Saved", dur)
+            end
+            if self.barFill then
+                self.barFill.Size = UDim2.new(1, 0, 1, 0)
+                self.barFill.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
+            end
+            task.delay(4, function()
+                pcall(function()
+                    if self.gui then self.gui:Destroy() end
+                end)
+            end)
+        end)
+    end
+
+    return hud
+end
+
 local function notify(message)
     print("[AutoDump v2] " .. message)
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {Title = "AutoDump v2", Text = message, Duration = 8})
     end)
+    if activeHUD and activeHUD.active then
+        activeHUD:Update(message)
+    end
 end
+
 -- Cooperative timeout; a non-yielding native executor call cannot be preempted.
 local function timed(fn, timeout, ...)
     local args, state = {...}, {done = false}
@@ -124,7 +279,10 @@ local fallback = {
 -- Iterative inventory avoids recursion depth and per-parent truncation.
 local function capture()
     local start = os.clock()
+    if not activeHUD then activeHUD = createProgressHUD() end
+    if activeHUD then activeHUD:Update("Scanning DataModel...", 0, 1, "Initializing...") end
     local schema, schemaOrigin = propertySchema()
+
     local payload = {
         schemaVersion = 2, toolVersion = "2.0.0", dumpId = "ad2_" .. HttpService:GenerateGUID(false),
         startedAt = os.time(), placeId = game.PlaceId, gameId = game.GameId, placeVersion = game.PlaceVersion,
@@ -252,9 +410,14 @@ local function capture()
         end)
     end)
     if okConnection and connection then connections[#connections + 1] = connection end
-    for _, item in ipairs({{Config.IncludeNil, getnilinstances, "nil_instances"},
-        {Config.IncludeLoadedModules, getloadedmodules, "loaded_modules"}, {Config.IncludeScripts, getscripts, "executor_scripts"}}) do
+    local scanItems = {
+        {Config.IncludeNil, getnilinstances, "nil_instances"},
+        {Config.IncludeLoadedModules, getloadedmodules, "loaded_modules"},
+        {Config.IncludeScripts, getscripts, "executor_scripts"},
+    }
+    for _, item in ipairs(scanItems) do
         if item[1] and item[2] then
+
             local ok, instances = timed(item[2], Config.DecompileTimeout)
             if ok and type(instances) == "table" then
                 for _, inst in pairs(instances) do if typeof(inst) == "Instance" then enqueue(inst, item[3]) end end
@@ -329,7 +492,11 @@ local function capture()
                 if not okNode then errorItem("node", id, nodeError); payload.coverage.scanComplete = false end
                 if id % Config.YieldEvery == 0 then
                     print("[AutoDump v2] Scanned " .. #payload.nodes .. " / " .. #queue .. " nodes; scripts " .. #payload.scripts); task.wait()
+                    if activeHUD then
+                        activeHUD:Update("Scanning DataModel...", cursor, math.max(#queue, 1), string.format("%d nodes | %d scripts", #payload.nodes, #payload.scripts))
+                    end
                 end
+
                 previousCount, lastChange = #queue, os.clock()
             end
         end
@@ -380,6 +547,9 @@ local function saveAndUpload(payload)
         if not ok then result.errors[#result.errors + 1] = "Local save: " .. tostring(problem) end
     else result.errors[#result.errors + 1] = "writefile unavailable" end
     local chunks, checksum = math.ceil(#raw / Config.ChunkBytes), adler32(raw)
+    if activeHUD then
+        activeHUD:Update("Preparing Upload...", 0, chunks, string.format("0 / %d parts", chunks))
+    end
     for _, host in ipairs(Config.Hosts) do
         local begin, problem = post(host, "/api/dump/begin", {dumpId = payload.dumpId, byteLength = #raw, chunkCount = chunks, adler32 = checksum})
         if begin then
@@ -390,6 +560,9 @@ local function saveAndUpload(payload)
                 for index = 1, chunks do
                     if not received[index] then
                         local part = raw:sub((index - 1) * Config.ChunkBytes + 1, index * Config.ChunkBytes)
+                        if activeHUD then
+                            activeHUD:Update("Uploading to PC Relay...", index, chunks, string.format("Part %d / %d", index, chunks))
+                        end
                         local reply, why = post(host, "/api/dump/chunk", {dumpId = payload.dumpId, index = index, data = base64(part)})
                         if not reply then sent, problem = false, why; break end
                     end
@@ -405,8 +578,16 @@ local function saveAndUpload(payload)
         end
         result.errors[#result.errors + 1] = problem or "Upload failed"
     end
+    if activeHUD then
+        if result.success then
+            activeHUD:Finish(result.dumpId, payload.durationSeconds)
+        else
+            activeHUD:Update("Saved Locally (Offline)", chunks, chunks, result.localFile or "Local")
+        end
+    end
     if result.localFile and writefile then pcall(writefile, result.localFile .. ".receipt.json", HttpService:JSONEncode(result)) end
     return result
+
 end
 local API = {capture = capture, saveAndUpload = saveAndUpload, base64 = base64, adler32 = adler32, config = Config}
 if Config.AutoRun == false then return API end
