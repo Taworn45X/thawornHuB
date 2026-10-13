@@ -107,6 +107,7 @@ local DEVSUITE_CONFIG = {
         removeCharacters = true,
         isolateNil = false,
         boostFPS = true,
+        decompileTimeout = 3,
         autoUploadVault = true,
         fileName = "GameDump_" .. tostring(game.PlaceId) .. ".rbxl"
     },
@@ -551,11 +552,29 @@ function DumperEngine:StartDump(win)
         end
 
         local options = {
+            mode = "optimized",
             Decompile = DEVSUITE_CONFIG.dumper.decompile,
             DecompileScripts = DEVSUITE_CONFIG.dumper.decompile,
+            DecompileTimeout = DEVSUITE_CONFIG.dumper.decompileTimeout or 3,
+            scriptcache = true,
+            IgnoreDefaultPlayerScripts = true,
+            DecompileIgnore = {
+                "TextChatService",
+                "Chat",
+                "CorePackages",
+                "CoreGui",
+                "RobloxReplicatedStorage",
+                "PlayerScripts"
+            },
+            IgnoreList = {
+                "CoreGui",
+                "CorePackages",
+                "Chat",
+                "TextChatService"
+            },
             RemovePlayerCharacters = DEVSUITE_CONFIG.dumper.removeCharacters,
             NilInstances = DEVSUITE_CONFIG.dumper.isolateNil,
-            BoostFPS = DEVSUITE_CONFIG.dumper.boostFPS,
+            BoostFPS = true,
             SavePlayers = false,
             FilePath = DEVSUITE_CONFIG.dumper.fileName
         }
@@ -874,9 +893,9 @@ end, UI.theme.warn)
 local pageDumper = win:Page("DUMPER", UI.icon.bolt)
 local cardDumpOpts = pageDumper:Card("DUMP OPTIONS", 1)
 
-cardDumpOpts:Toggle("Decompile Scripts", false, function(v)
+cardDumpOpts:Toggle("Decompile Scripts (Mobile Safe)", false, function(v)
     DEVSUITE_CONFIG.dumper.decompile = v
-end, "Extract LocalScript source code")
+end, "3s Strict Timeout + Skip Core/Chat (Safe for Delta/Codex)")
 
 cardDumpOpts:Toggle("Workspace Only", false, function(v)
     DEVSUITE_CONFIG.dumper.workspaceOnly = v
