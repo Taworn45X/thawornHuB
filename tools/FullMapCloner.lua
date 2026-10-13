@@ -214,7 +214,6 @@ task.spawn(function()
         scriptcache = true,
         SaveBytecode = true, -- Fallback bytecode for complex scripts
         NilInstances = true, -- Pull all hidden pet/plant/weapon prefabs in memory!
-        NilInstancesFixes = { "Model", "Folder", "ScreenGui", "Part", "MeshPart" },
         IgnoreNotArchivable = false, -- Capture even Archivable=false hidden objects!
         IgnoreSpecialProperties = false,
         IgnoreDefaultPlayerScripts = true,
