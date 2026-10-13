@@ -9,7 +9,7 @@ local Config = {
     MaxNodes = 0, MaxCaptureSeconds = 0, DecompileTimeout = 5,
     ReadSources = true, SaveBytecode = true, IncludeNil = true,
     IncludeLoadedModules = true, IncludeScripts = true, SettleSeconds = 1,
-    ChunkBytes = 131072, Retries = 3, ShowHUD = true,
+    ChunkBytes = 131072, Retries = 3, ShowHUD = false,
     SchemaUrl = "https://raw.githubusercontent.com/Taworn45X/thawornHuB/main/tools/AutoDumpPropertySchema.json",
     ApiUrl = "https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/API-Dump.json",
 }
