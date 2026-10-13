@@ -42,9 +42,12 @@ local LocalPlayer = Players and Players.LocalPlayer
 local readfile   = readfile or function() return nil end
 local writefile  = writefile or function() end
 local isfile     = isfile or function() return false end
-local setclip    = setclipboard or toclipboard or set_clipboard or function() end
+local setclip     = setclipboard or toclipboard or set_clipboard or function() end
 local newcclosure = newcclosure or function(f) return f end
-local hookmeta   = hookmetamethod or (hookfunction and function(obj, meth, f)
+local hookfunc    = hookfunction or replaceclosure
+local clonefunc   = clonefunction or function(f) return f end
+local checkcall   = checkcaller or function() return false end
+local hookmeta    = hookmetamethod or (hookfunction and function(obj, meth, f)
     local mt = getrawmetatable and getrawmetatable(obj)
     if mt and setreadonly then
         setreadonly(mt, false)
@@ -111,20 +114,31 @@ local DEVSUITE_CONFIG = {
         active = false,
         logLimit = 50,
         ignoreCore = true,
-        ignoreCommonHoneypots = true
+        ignoreCommonHoneypots = true,
+        ignoreCaller = true,
+        hookMethods = true
     }
 }
 
 -- ------------------------------------------------------------------------------
---  4. ON-DEMAND REMOTE SPY ENGINE (Stealth Hardened)
+--  4. ON-DEMAND REMOTE SPY ENGINE v2 (SimpleSpy v3 Inspired & Stealth Hardened)
 -- ------------------------------------------------------------------------------
 local SpyEngine = {
     hooked = false,
     originalNamecall = nil,
+    originalFireServer = nil,
+    originalInvokeServer = nil,
+    originalUnreliable = nil,
     capturedLogs = {},
     lastCaptured = nil,
     readout = nil,
-    statusText = "IDLE (Hook Inactive)"
+    statusText = "IDLE (Hook Inactive)",
+    -- Async queue & scheduler
+    queue = {},
+    queueRunning = false,
+    lastDedupeKey = "",
+    lastDedupeTime = 0,
+    remoteStats = {}
 }
 
 local HONEYPOT_NAMES = {
@@ -134,101 +148,356 @@ local HONEYPOT_NAMES = {
     ["Detect"] = true,
     ["Security"] = true,
     ["AC_Signal"] = true,
-    ["FlagUser"] = true
+    ["FlagUser"] = true,
+    ["Ban"] = true,
+    ["Kick"] = true,
+    ["Crash"] = true
 }
 
-local function formatArgs(args)
+local function serializeValue(v, depth)
+    depth = depth or 0
+    if depth > 3 then return "\"... (depth limit)\"" end
+    local tv = typeof(v)
+    if tv == "string" then
+        return string.format("%q", v)
+    elseif tv == "number" or tv == "boolean" then
+        return tostring(v)
+    elseif tv == "nil" then
+        return "nil"
+    elseif tv == "Vector3" then
+        return string.format("Vector3.new(%0.2f, %0.2f, %0.2f)", v.X, v.Y, v.Z)
+    elseif tv == "CFrame" then
+        local x, y, z = v.X, v.Y, v.Z
+        return string.format("CFrame.new(%0.2f, %0.2f, %0.2f)", x, y, z)
+    elseif tv == "Color3" then
+        return string.format("Color3.fromRGB(%d, %d, %d)", math.floor(v.R * 255), math.floor(v.G * 255), math.floor(v.B * 255))
+    elseif tv == "Instance" then
+        local fullName = v:GetFullName()
+        local parts = string.split(fullName, ".")
+        if #parts > 1 and pcall(function() return game:GetService(parts[1]) end) then
+            local serviceName = parts[1]
+            local path = string.format("game:GetService(%q)", serviceName)
+            for i = 2, #parts do
+                path = path .. string.format(":WaitForChild(%q)", parts[i])
+            end
+            return path
+        else
+            return string.format("game.%s", fullName)
+        end
+    elseif tv == "table" then
+        local entries = {}
+        local isArray = true
+        local n = 0
+        for k, _ in pairs(v) do
+            n = n + 1
+            if type(k) ~= "number" or k ~= n then
+                isArray = false
+            end
+        end
+        if n == 0 then return "{}" end
+        
+        local indent = string.rep("    ", depth + 1)
+        local closeIndent = string.rep("    ", depth)
+        
+        if isArray then
+            for i = 1, #v do
+                table.insert(entries, indent .. serializeValue(v[i], depth + 1))
+            end
+        else
+            for k, val in pairs(v) do
+                local keyStr
+                if type(k) == "string" and k:match("^[%a_][%w_]*$") then
+                    keyStr = string.format("[%q]", k)
+                else
+                    keyStr = string.format("[%s]", serializeValue(k, depth + 1))
+                end
+                table.insert(entries, indent .. keyStr .. " = " .. serializeValue(val, depth + 1))
+            end
+        end
+        return "{\n" .. table.concat(entries, ",\n") .. "\n" .. closeIndent .. "}"
+    else
+        return tostring(v)
+    end
+end
+
+local function formatArgsCompact(args)
     local out = {}
     for i = 1, #args do
         local v = args[i]
-        local tv = type(v)
+        local tv = typeof(v)
         if tv == "string" then
             table.insert(out, string.format("%q", v))
         elseif tv == "number" or tv == "boolean" then
             table.insert(out, tostring(v))
-        elseif tv == "userdata" or tv == "vector" then
-            if typeof(v) == "Instance" then
-                table.insert(out, v:GetFullName())
-            elseif typeof(v) == "CFrame" then
-                table.insert(out, string.format("CFrame.new(%s)", tostring(v)))
-            elseif typeof(v) == "Vector3" then
-                table.insert(out, string.format("Vector3.new(%s)", tostring(v)))
-            else
-                table.insert(out, tostring(v))
-            end
+        elseif tv == "Instance" then
+            table.insert(out, v.Name)
         elseif tv == "table" then
-            table.insert(out, "{ ... }")
+            local cnt = 0
+            for _ in pairs(v) do cnt = cnt + 1 end
+            table.insert(out, string.format("{table: %d items}", cnt))
         else
-            table.insert(out, "nil")
+            table.insert(out, tostring(v))
         end
     end
     return table.concat(out, ", ")
 end
 
-function SpyEngine:Start()
-    if self.hooked or not hookmeta then return end
+function SpyEngine:GenerateScript(entry)
+    if not entry then
+        return "/* No remote selected */"
+    end
+    local targetPath = entry.fullName
+    local parts = string.split(targetPath, ".")
+    local remoteRef
+    if #parts > 1 and pcall(function() return game:GetService(parts[1]) end) then
+        remoteRef = string.format("game:GetService(%q)", parts[1])
+        for i = 2, #parts do
+            remoteRef = remoteRef .. string.format(":WaitForChild(%q)", parts[i])
+        end
+    else
+        remoteRef = "game." .. targetPath
+    end
+
+    local codeLines = {
+        "-- ==========================================",
+        "--  DevSuite Remote Spy v2.0 - Lua Generator",
+        "--  Remote: " .. entry.name .. " (" .. entry.method .. ")",
+        "--  Time:   " .. os.date("%X"),
+        "-- ==========================================",
+        "",
+        "local remote = " .. remoteRef,
+        "local args = {"
+    }
+
+    local rawArgs = entry.args or {}
+    for i = 1, #rawArgs do
+        codeLines[#codeLines + 1] = string.format("    [%d] = %s,", i, serializeValue(rawArgs[i], 1):gsub("\n", "\n    "))
+    end
+    codeLines[#codeLines + 1] = "}"
+    codeLines[#codeLines + 1] = ""
+    codeLines[#codeLines + 1] = string.format("remote:%s(unpack(args))", entry.method)
+
+    return table.concat(codeLines, "\n")
+end
+
+function SpyEngine:ReFire(entry)
+    if not entry or not entry.instance then return false, "No remote captured" end
+    local inst = entry.instance
+    local meth = entry.method
+    local rawArgs = entry.args or {}
+    local ok, err = pcall(function()
+        if meth == "FireServer" or meth == "fireServer" then
+            inst:FireServer(unpack(rawArgs))
+        elseif meth == "InvokeServer" or meth == "invokeServer" then
+            inst:InvokeServer(unpack(rawArgs))
+        end
+    end)
+    return ok, err
+end
+
+function SpyEngine:Clear()
+    self.capturedLogs = {}
+    self.lastCaptured = nil
+    self.queue = {}
+    self.remoteStats = {}
+    if self.readout and self.readout.set then
+        self.readout:set({ "STATUS: Logs & Queue Cleared" })
+    end
+end
+
+local function handleRemoteIntercept(method, selfInstance, args)
+    if not SpyEngine.hooked then return end
+    if typeof(selfInstance) ~= "Instance" then return end
     
-    local original
-    original = hookmeta(game, "__namecall", newcclosure(function(selfInstance, ...)
-        local method = getnamecallmethod and getnamecallmethod()
-        if SpyEngine.hooked and (method == "FireServer" or method == "InvokeServer") then
-            local isRemote = (typeof(selfInstance) == "Instance") and 
-                (selfInstance:IsA("RemoteEvent") or selfInstance:IsA("RemoteFunction"))
-            
-            if isRemote then
-                local remoteName = selfInstance.Name
-                -- Stealth Check: Honeypot & CoreScript bypass
-                local passFilter = true
-                if DEVSUITE_CONFIG.spy.ignoreCommonHoneypots and HONEYPOT_NAMES[remoteName] then
-                    passFilter = false
+    local isRemote = selfInstance:IsA("RemoteEvent") 
+        or selfInstance:IsA("RemoteFunction")
+        or (selfInstance.ClassName == "UnreliableRemoteEvent")
+    
+    if not isRemote then return end
+
+    -- Check caller filter (prevent loop / ignore script exploit triggers)
+    if DEVSUITE_CONFIG.spy.ignoreCaller and checkcall and checkcall() then
+        return
+    end
+
+    local remoteName = selfInstance.Name
+    if DEVSUITE_CONFIG.spy.ignoreCommonHoneypots and HONEYPOT_NAMES[remoteName] then
+        return
+    end
+
+    -- Fast deduplication between __namecall and direct method hooks
+    local now = os.clock()
+    local dedupeKey = tostring(selfInstance) .. ":" .. tostring(method) .. ":" .. tostring(#args)
+    if SpyEngine.lastDedupeKey == dedupeKey and (now - SpyEngine.lastDedupeTime) < 0.005 then
+        return
+    end
+    SpyEngine.lastDedupeKey = dedupeKey
+    SpyEngine.lastDedupeTime = now
+
+    -- Push to decoupled queue (zero game thread lag)
+    local safeInstance = cloneref and cloneref(selfInstance) or selfInstance
+    local debugId = pcall(function() return game:GetDebugId(safeInstance) end) and game:GetDebugId(safeInstance) or remoteName
+
+    table.insert(SpyEngine.queue, {
+        instance = safeInstance,
+        name = remoteName,
+        fullName = selfInstance:GetFullName(),
+        method = method,
+        args = args,
+        time = now,
+        debugId = debugId
+    })
+end
+
+local function startQueueWorker()
+    if SpyEngine.queueRunning then return end
+    SpyEngine.queueRunning = true
+
+    task.spawn(function()
+        while SpyEngine.hooked do
+            if #SpyEngine.queue > 0 then
+                local batchSize = math.min(#SpyEngine.queue, 10)
+                for _ = 1, batchSize do
+                    local item = table.remove(SpyEngine.queue, 1)
+                    if item then
+                        local stats = SpyEngine.remoteStats[item.debugId] or { count = 0 }
+                        stats.count = stats.count + 1
+                        SpyEngine.remoteStats[item.debugId] = stats
+
+                        local logEntry = {
+                            instance = item.instance,
+                            name = item.name,
+                            fullName = item.fullName,
+                            method = item.method,
+                            args = item.args,
+                            argString = formatArgsCompact(item.args),
+                            time = item.time,
+                            callCount = stats.count
+                        }
+
+                        SpyEngine.lastCaptured = logEntry
+                        table.insert(SpyEngine.capturedLogs, 1, logEntry)
+                        if #SpyEngine.capturedLogs > DEVSUITE_CONFIG.spy.logLimit then
+                            table.remove(SpyEngine.capturedLogs)
+                        end
+                    end
                 end
-                
-                if passFilter then
-                    local args = { ... }
-                    local logEntry = {
-                        instance = selfInstance,
-                        name = remoteName,
-                        fullName = selfInstance:GetFullName(),
-                        method = method,
-                        args = args,
-                        argString = formatArgs(args),
-                        time = os.clock()
-                    }
-                    
-                    SpyEngine.lastCaptured = logEntry
-                    table.insert(SpyEngine.capturedLogs, 1, logEntry)
-                    if #SpyEngine.capturedLogs > DEVSUITE_CONFIG.spy.logLimit then
-                        table.remove(SpyEngine.capturedLogs)
-                    end
-                    
-                    if SpyEngine.readout and SpyEngine.readout.set then
-                        SpyEngine.readout:set({
-                            "📡 " .. remoteName .. " (" .. method .. ")",
-                            "Path: " .. selfInstance:GetFullName(),
-                            "Args: " .. logEntry.argString
-                        })
-                    end
+
+                if SpyEngine.lastCaptured and SpyEngine.readout and SpyEngine.readout.set then
+                    local cur = SpyEngine.lastCaptured
+                    SpyEngine.readout:set({
+                        string.format("📡 %s (%s) [x%d]", cur.name, cur.method, cur.callCount),
+                        "Path: " .. cur.fullName,
+                        "Args: (" .. cur.argString .. ")",
+                        string.format("Queue: %d pending | Time: %0.2fs", #SpyEngine.queue, cur.time % 1000)
+                    })
                 end
             end
+            task.wait(0.08)
         end
-        return original(selfInstance, ...)
-    end))
+        SpyEngine.queueRunning = false
+    end)
+end
+
+function SpyEngine:Start()
+    if self.hooked then return end
     
-    self.originalNamecall = original
+    -- 1. Hook __namecall (Remote:FireServer(...))
+    if hookmeta then
+        local original
+        original = hookmeta(game, "__namecall", newcclosure(function(selfInstance, ...)
+            local method = getnamecallmethod and getnamecallmethod()
+            if SpyEngine.hooked and (method == "FireServer" or method == "fireServer" or method == "InvokeServer" or method == "invokeServer") then
+                handleRemoteIntercept(method, selfInstance, { ... })
+            end
+            return original(selfInstance, ...)
+        end))
+        self.originalNamecall = original
+    end
+
+    -- 2. Hook Direct Method Indexing (Remote.FireServer(Remote, ...))
+    if DEVSUITE_CONFIG.spy.hookMethods and hookfunc then
+        pcall(function()
+            local dummyEvent = Instance.new("RemoteEvent")
+            self.originalFireServer = hookfunc(dummyEvent.FireServer, newcclosure(function(selfInstance, ...)
+                if SpyEngine.hooked then
+                    handleRemoteIntercept("FireServer", selfInstance, { ... })
+                end
+                return SpyEngine.originalFireServer(selfInstance, ...)
+            end))
+        end)
+
+        pcall(function()
+            local dummyFunc = Instance.new("RemoteFunction")
+            self.originalInvokeServer = hookfunc(dummyFunc.InvokeServer, newcclosure(function(selfInstance, ...)
+                if SpyEngine.hooked then
+                    handleRemoteIntercept("InvokeServer", selfInstance, { ... })
+                end
+                return SpyEngine.originalInvokeServer(selfInstance, ...)
+            end))
+        end)
+
+        pcall(function()
+            local okUnreliable, dummyUnreliable = pcall(Instance.new, "UnreliableRemoteEvent")
+            if okUnreliable and dummyUnreliable then
+                self.originalUnreliable = hookfunc(dummyUnreliable.FireServer, newcclosure(function(selfInstance, ...)
+                    if SpyEngine.hooked then
+                        handleRemoteIntercept("FireServer", selfInstance, { ... })
+                    end
+                    return SpyEngine.originalUnreliable(selfInstance, ...)
+                end))
+            end
+        end)
+    end
+
     self.hooked = true
-    self.statusText = "RECORDING (Hook Active)"
+    self.statusText = "RECORDING (Dual Hook Active)"
+    startQueueWorker()
+    if self.readout and self.readout.set then
+        self.readout:set({ "STATUS: " .. self.statusText, "Waiting for remotes..." })
+    end
 end
 
 function SpyEngine:Stop()
     if not self.hooked then return end
+    
+    -- Restore __namecall
     if hookmeta and self.originalNamecall then
         pcall(hookmeta, game, "__namecall", self.originalNamecall)
     end
+
+    -- Restore Direct Method Hooks
+    if hookfunc then
+        if self.originalFireServer then
+            pcall(function()
+                local dummyEvent = Instance.new("RemoteEvent")
+                hookfunc(dummyEvent.FireServer, self.originalFireServer)
+            end)
+        end
+        if self.originalInvokeServer then
+            pcall(function()
+                local dummyFunc = Instance.new("RemoteFunction")
+                hookfunc(dummyFunc.InvokeServer, self.originalInvokeServer)
+            end)
+        end
+        if self.originalUnreliable then
+            pcall(function()
+                local okUnreliable, dummyUnreliable = pcall(Instance.new, "UnreliableRemoteEvent")
+                if okUnreliable and dummyUnreliable then
+                    hookfunc(dummyUnreliable.FireServer, self.originalUnreliable)
+                end
+            end)
+        end
+    end
+
     self.hooked = false
     self.originalNamecall = nil
-    self.statusText = "IDLE (Hook Restored - Stealth 100%)"
-    if SpyEngine.readout and SpyEngine.readout.set then
-        SpyEngine.readout:set({ "STATUS: " .. self.statusText })
+    self.originalFireServer = nil
+    self.originalInvokeServer = nil
+    self.originalUnreliable = nil
+    self.statusText = "IDLE (Hooks Restored - Stealth 100%)"
+    if self.readout and self.readout.set then
+        self.readout:set({ "STATUS: " .. self.statusText })
     end
 end
 
@@ -490,22 +759,30 @@ readoutDex:set({
 })
 
 -- ─── TAB 2: REMOTE SPY ───────────────────────────────────────────────────────
-local pageSpy = win:Page("SPY", UI.icon.bolt)
-local cardSpyCtrl = pageSpy:Card("ON-DEMAND HOOK CONTROLLER", 1)
+local pageSpy = win:Page("SPY", UI.icon.radio or UI.icon.bolt)
+local cardSpyCtrl = pageSpy:Card("REMOTE SPY ENGINE v2", 1)
 cardSpyCtrl:Toggle("Enable Sniffer Hook", false, function(active)
     DEVSUITE_CONFIG.spy.active = active
     if active then
         SpyEngine:Start()
-        win:SetStatus("SPY ACTIVE")
+        win:SetStatus("SPY ACTIVE (DUAL HOOK)")
     else
         SpyEngine:Stop()
         win:SetStatus("DEVSUITE READY")
     end
-end, "Hooks __namecall only while ON. Zero lag/trace when OFF.")
+end, "Dual Hook (__namecall + FireServer). Zero lag when OFF.")
 
 cardSpyCtrl:Toggle("Filter Honeypots", true, function(v)
     DEVSUITE_CONFIG.spy.ignoreCommonHoneypots = v
-end, "Auto-ignore known anti-cheat traps")
+end, "Auto-ignore known anti-cheat traps (__check, Detect, Ban)")
+
+cardSpyCtrl:Toggle("Ignore Executor Calls", true, function(v)
+    DEVSUITE_CONFIG.spy.ignoreCaller = v
+end, "Prevents loops from your own scripts and exploit calls")
+
+cardSpyCtrl:Toggle("Hook Dot Notation (.FireServer)", true, function(v)
+    DEVSUITE_CONFIG.spy.hookMethods = v
+end, "Intercept direct Remote.FireServer(Remote, ...) bypasses")
 
 local cardSpyLog = pageSpy:Card("CAPTURED REMOTE", 2)
 SpyEngine.readout = cardSpyLog:Readout(8)
@@ -513,17 +790,26 @@ SpyEngine.readout:set({ "STATUS: " .. SpyEngine.statusText, "Waiting for remotes
 
 cardSpyLog:Button("Copy Lua FireServer Code", function()
     if SpyEngine.lastCaptured then
-        local entry = SpyEngine.lastCaptured
-        local code = string.format("%s:%s(%s)", entry.fullName, entry.method, entry.argString)
+        local code = SpyEngine:GenerateScript(SpyEngine.lastCaptured)
         setclip(code)
-        win:SetStatus("COPIED TO CLIPBOARD!")
+        win:SetStatus("COPIED SCRIPT TO CLIPBOARD!")
     end
 end, UI.theme.good)
 
+cardSpyLog:Button("⚡ Re-Fire Last Remote", function()
+    if SpyEngine.lastCaptured then
+        local ok, err = SpyEngine:ReFire(SpyEngine.lastCaptured)
+        if ok then
+            win:SetStatus("RE-FIRED SUCCESSFULLY!")
+        else
+            win:SetStatus("FIRE ERROR: " .. tostring(err):sub(1, 30))
+        end
+    end
+end, UI.theme.accent)
+
 cardSpyLog:Button("Clear Logs", function()
-    SpyEngine.capturedLogs = {}
-    SpyEngine.lastCaptured = nil
-    SpyEngine.readout:set({ "STATUS: Logs Cleared" })
+    SpyEngine:Clear()
+    win:SetStatus("SPY LOGS CLEARED")
 end, UI.theme.warn)
 
 -- ─── TAB 3: DUMPER ───────────────────────────────────────────────────────────
