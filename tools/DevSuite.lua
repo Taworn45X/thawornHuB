@@ -107,6 +107,7 @@ local DEVSUITE_CONFIG = {
         removeCharacters = true,
         isolateNil = false,
         boostFPS = true,
+        autoUploadVault = true,
         fileName = "GameDump_" .. tostring(game.PlaceId) .. ".rbxl"
     },
     -- Remote Spy Settings
@@ -569,6 +570,63 @@ function DumperEngine:StartDump(win)
         if okDump then
             DumperEngine.statusText = "Saved: " .. options.FilePath
             if win then win:SetStatus("DUMP SUCCESS: " .. options.FilePath) end
+
+            if DEVSUITE_CONFIG.dumper.autoUploadVault and isfile and isfile(options.FilePath) then
+                task.spawn(function()
+                    if win then win:SetStatus("UPLOADING TO GIT VAULT...") end
+                    local rawContent = readfile(options.FilePath)
+                    if rawContent and #rawContent > 0 then
+                        local b64encode = (crypt and crypt.base64encode) or (syn and syn.crypt and syn.crypt.base64.encode) or (base64_encode)
+                        local encodedData = b64encode and b64encode(rawContent) or nil
+                        local encodingType = encodedData and "base64" or "raw"
+                        local finalData = encodedData or rawContent
+                        
+                        local placeTitle = "Roblox_Game"
+                        pcall(function()
+                            local MarketplaceService = safeService("MarketplaceService") or game:GetService("MarketplaceService")
+                            local info = MarketplaceService:GetProductInfo(game.PlaceId)
+                            if info and info.Name then
+                                placeTitle = info.Name:gsub("[^%w_%-]", "_")
+                            end
+                        end)
+                        
+                        local payloadTable = {
+                            fileName = placeTitle .. "_" .. tostring(game.PlaceId) .. ".rbxl",
+                            placeName = placeTitle,
+                            placeId = game.PlaceId,
+                            data = finalData,
+                            encoding = encodingType,
+                            autoPush = true
+                        }
+                        
+                        local jsonPayload = HttpService and HttpService:JSONEncode(payloadTable)
+                        if jsonPayload then
+                            local requestFn = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
+                            local hosts = { "192.168.10.79:34872", "127.0.0.1:34872", "10.0.2.2:34872" }
+                            local uploaded = false
+                            for _, host in ipairs(hosts) do
+                                if requestFn then
+                                    local okReq, resReq = pcall(requestFn, {
+                                        Url = "http://" .. host .. "/api/vault/upload_map",
+                                        Method = "POST",
+                                        Headers = { ["Content-Type"] = "application/json" },
+                                        Body = jsonPayload
+                                    })
+                                    if okReq and resReq and (resReq.StatusCode == 200 or resReq.Status == 200) then
+                                        uploaded = true
+                                        DumperEngine.statusText = "Vault Synced: " .. payloadTable.fileName
+                                        if win then win:SetStatus("VAULT PUSHED 100%!") end
+                                        break
+                                    end
+                                end
+                            end
+                            if not uploaded and win then
+                                win:SetStatus("SAVED LOCAL (PC RELAY OFFLINE)")
+                            end
+                        end
+                    end
+                end)
+            end
         else
             DumperEngine.statusText = "Dump Error: " .. tostring(errDump)
             if win then win:SetStatus("DUMP ERROR (See Console)") end
@@ -831,6 +889,10 @@ end, "Recommended: Prevents honeypot character crashes")
 cardDumpOpts:Toggle("Isolate Nil Instances", false, function(v)
     DEVSUITE_CONFIG.dumper.isolateNil = v
 end, "Dump objects hidden outside DataModel")
+
+cardDumpOpts:Toggle("Auto-Upload to Git Vault", true, function(v)
+    DEVSUITE_CONFIG.dumper.autoUploadVault = v
+end, "Auto-pushes .rbxl to Taworn45X/thaworn-map-vault")
 
 local cardDumpExec = pageDumper:Card("SAVE FILE (.RBXL) & SNAPSHOT", 2)
 cardDumpExec:Label("Saves to executor workspace folder")
