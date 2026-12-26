@@ -1022,6 +1022,20 @@ local function riceOnce()
     if not did then setStatus("รอข้าวโต..."); task.wait(3) end
 end
 
+local function triggerPrompt(pr)
+    if not pr or not pr.Enabled then return false end
+    if type(fireproximityprompt) == "function" then
+        local ok = pcall(fireproximityprompt, pr)
+        if ok then return true end
+    end
+    local okHold = pcall(function()
+        pr:InputHoldBegin()
+        task.wait((pr.HoldDuration or 0.5) + 0.15)
+        pr:InputHoldEnd()
+    end)
+    return okHold
+end
+
 -- ==========================================
 -- โหมด: กวาดลานวัด
 -- ==========================================
@@ -1044,12 +1058,14 @@ local function sweepOnce()
     local part = best.Parent
     local pos = part:IsA("Attachment") and part.WorldPosition or pivotPos(part)
     setStatus("ไปกวาดลาน")
-    if goTo(pos + Vector3.new(0, 1.5, 2.5), 1.5, 70) and not Move.cancel then
+    if goTo(pos + Vector3.new(0, 1.5, 2.5), 1.5, 70) and Cfg.Sweep and not Move.cancel then
         dismountHorse()
         holdAt(pos + Vector3.new(0, 1.5, 2.5), pos)
-        pcall(function() best:InputHoldBegin() end)
-        task.wait((best.HoldDuration or 0.8) + 0.25)
-        pcall(function() best:InputHoldEnd() end)
+        if not triggerPrompt(best) then
+            pcall(function() best:InputHoldBegin() end)
+            task.wait((best.HoldDuration or 0.8) + 0.25)
+            pcall(function() best:InputHoldEnd() end)
+        end
         Stat.swept = Stat.swept + 1
     end
     sweepDone[best] = tick() + 15
@@ -1060,19 +1076,7 @@ end
 -- ==========================================
 -- ระบบ v2.0: ล่าพระธุดงค์ · เศษพญานาค/คัมภีร์ · บอส · หลบฟ้าผ่า · Bank HUD
 -- ==========================================
-local function triggerPrompt(pr)
-    if not pr or not pr.Enabled then return false end
-    if type(fireproximityprompt) == "function" then
-        local ok = pcall(fireproximityprompt, pr)
-        if ok then return true end
-    end
-    local okHold = pcall(function()
-        pr:InputHoldBegin()
-        task.wait((pr.HoldDuration or 0.5) + 0.15)
-        pr:InputHoldEnd()
-    end)
-    return okHold
-end
+-- (triggerPrompt ถูกย้ายขึ้นไปไว้ด้านบนแล้วก่อน sweepOnce)
 
 local RARE_EXCLUDE = {"amuletshop", "เซียนพระ", "shopkeeper"}
 
@@ -1134,7 +1138,7 @@ local function findRareTarget(keywords)
                     if d < bestModelD then
                         bestModelD = d
                         local pr = inst:FindFirstChildWhichIsA("ProximityPrompt", true)
-                        bestModel = {pos = pos, prompt = pr, name = inst.Name, dist = d}
+                        bestModel = {model = inst, pos = pos, prompt = pr, name = inst.Name, dist = d}
                     end
                 end
             end
@@ -1159,10 +1163,12 @@ local function monkOnce()
     if not Cfg.HuntMonk or Move.cancel then release(); return end
     dismountHorse()
     if ok then
-        if t.prompt then
-            triggerPrompt(t.prompt)
-        elseif t.click and type(fireclickdetector) == "function" then
-            pcall(fireclickdetector, t.click)
+        local pr = t.prompt or (t.model and t.model:FindFirstChildWhichIsA("ProximityPrompt", true))
+        local cl = t.click or (t.model and t.model:FindFirstChildWhichIsA("ClickDetector", true))
+        if pr then
+            triggerPrompt(pr)
+        elseif cl and type(fireclickdetector) == "function" then
+            pcall(fireclickdetector, cl)
         end
         setStatus("พบและกดคุยกับ " .. t.name .. " แล้ว")
         task.wait(2)
@@ -1182,10 +1188,12 @@ local function nagaOnce()
     if not Cfg.HuntNaga or Move.cancel then release(); return end
     dismountHorse()
     if ok then
-        if t.prompt then
-            triggerPrompt(t.prompt)
-        elseif t.click and type(fireclickdetector) == "function" then
-            pcall(fireclickdetector, t.click)
+        local pr = t.prompt or (t.model and t.model:FindFirstChildWhichIsA("ProximityPrompt", true))
+        local cl = t.click or (t.model and t.model:FindFirstChildWhichIsA("ClickDetector", true))
+        if pr then
+            triggerPrompt(pr)
+        elseif cl and type(fireclickdetector) == "function" then
+            pcall(fireclickdetector, cl)
         end
         setStatus("พบและโต้ตอบกับ " .. t.name .. " แล้ว")
         task.wait(2)
