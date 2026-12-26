@@ -197,11 +197,23 @@ local lastHorseFailT = 0
 local function stopHorseMotion()
     local h = hum()
     local seat = h and h.SeatPart
-    if seat and seat:IsA("VehicleSeat") then
+    if seat then
+        if seat:IsA("VehicleSeat") then
+            pcall(function()
+                seat.ThrottleFloat = 0
+                seat.SteerFloat = 0
+            end)
+        end
         pcall(function()
-            seat.ThrottleFloat = 0
-            seat.SteerFloat = 0
+            local horseModel = seat:FindFirstAncestorOfClass("Model")
+            local horseHum = horseModel and horseModel:FindFirstChildOfClass("Humanoid")
+            if horseHum and horseHum ~= h and horseModel.PrimaryPart then
+                horseHum:MoveTo(horseModel.PrimaryPart.Position)
+            end
         end)
+    end
+    if h then
+        pcall(function() h:Move(Vector3.zero, false) end)
     end
     setHorseThrottle(false)
 end
@@ -214,6 +226,7 @@ local function steerHorseToward(targetPos)
     if flatDir.Magnitude < 1.5 then return false end
     local unitDir = flatDir.Unit
 
+    -- 1. ถ้าม้าเป็น VehicleSeat -> ขับด้วย ThrottleFloat / SteerFloat
     if seat:IsA("VehicleSeat") then
         local look = Vector3.new(seat.CFrame.LookVector.X, 0, seat.CFrame.LookVector.Z)
         local steer = 0
@@ -227,7 +240,20 @@ local function steerHorseToward(targetPos)
         end)
     end
 
-    -- ใช้เฉพาะ VehicleSeat + ThrottleState ไม่เขียน CFrame เพื่อกัน Anti-Warp
+    -- 2. ถ้าม้าขับด้วย Humanoid.MoveDirection ของผู้เล่น -> ส่งทิศจริงเข้า h:Move()
+    pcall(function()
+        h:Move(unitDir, false)
+    end)
+
+    -- 3. ถ้าตัวม้าเองมี Humanoid (rig NPC) -> สั่ง horseHum:MoveTo(targetPos) โดยตรง
+    pcall(function()
+        local horseModel = seat:FindFirstAncestorOfClass("Model")
+        local horseHum = horseModel and horseModel:FindFirstChildOfClass("Humanoid")
+        if horseHum and horseHum ~= h then
+            horseHum:MoveTo(targetPos)
+        end
+    end)
+
     setHorseThrottle(true)
     return true
 end
@@ -1112,7 +1138,7 @@ local function findRareTarget(keywords)
                         local d = flatDist(r.Position, pos)
                         if d < bestPromptD then
                             bestPromptD = d
-                            bestPrompt = {pos = pos, prompt = inst, name = inst.ObjectText ~= "" and inst.ObjectText or (inst.Parent and inst.Parent.Name or inst.Name), dist = d}
+                            bestPrompt = {pos = pos, prompt = inst, name = inst.ObjectText ~= "" and inst.ObjectText or (inst.Parent and inst.Parent.Name or inst.Name), fullName = full, dist = d}
                         end
                     end
                 end
@@ -1138,7 +1164,7 @@ local function findRareTarget(keywords)
                     if d < bestModelD then
                         bestModelD = d
                         local pr = inst:FindFirstChildWhichIsA("ProximityPrompt", true)
-                        bestModel = {model = inst, pos = pos, prompt = pr, name = inst.Name, dist = d}
+                        bestModel = {model = inst, pos = pos, prompt = pr, name = inst.Name, fullName = full, dist = d}
                     end
                 end
             end
@@ -1147,18 +1173,18 @@ local function findRareTarget(keywords)
     return bestPrompt or bestModel
 end
 
-local MONK_KW = {"wanderingmonk", "monk", "ธุดง", "พระธุดง", "หลวงพ่อ", "ภิกษุ"}
-local NAGA_KW = {"phayanak", "naga", "พญานาค", "นาคราช", "sacredscripture", "scripture", "คัมภีร์", "frag", "shard", "เศษ"}
+local MONK_KW = {"wanderingmonk", "พระธุดง"}
+local NAGA_KW = {"sacredscripture", "phayanak", "nagaboss", "เศษพญานาค", "เศษนาคราช", "คัมภีร์ศักดิ์สิทธิ์"}
 
 local function monkOnce()
     setStatus("กำลังค้นหาพระธุดงค์...")
     local t = findRareTarget(MONK_KW)
     if not t then
-        setStatus("ยังไม่พบพระธุดงค์ในแมพ (รอสแกนซ้ำ)")
+        setStatus("ยังไม่พบพระธุดงค์ในระยะโหลด (ไม่เดินมั่ว)")
         task.wait(2.5)
         return
     end
-    setStatus(string.format("กำลังไปหา %s (%.0f หน่วย)", t.name, t.dist))
+    setStatus(string.format("พบ %s (%.0f หน่วย) -> %s", t.name, t.dist, tostring(t.fullName or "")))
     local ok = goTo(t.pos, 4.5, 90, true)
     if not Cfg.HuntMonk or Move.cancel then release(); return end
     dismountHorse()
@@ -1179,11 +1205,11 @@ local function nagaOnce()
     setStatus("กำลังค้นหาเศษพญานาค / คัมภีร์...")
     local t = findRareTarget(NAGA_KW)
     if not t then
-        setStatus("ยังไม่พบเศษพญานาค / คัมภีร์ (รอสแกนซ้ำ)")
+        setStatus("ยังไม่พบเศษพญานาค / คัมภีร์ในระยะโหลด (ไม่เดินมั่ว)")
         task.wait(2.5)
         return
     end
-    setStatus(string.format("กำลังไปเก็บ %s (%.0f หน่วย)", t.name, t.dist))
+    setStatus(string.format("พบ %s (%.0f หน่วย) -> %s", t.name, t.dist, tostring(t.fullName or "")))
     local ok = goTo(t.pos, 4.0, 90, true)
     if not Cfg.HuntNaga or Move.cancel then release(); return end
     dismountHorse()
