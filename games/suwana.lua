@@ -1079,11 +1079,18 @@ local RARE_EXCLUDE = {"amuletshop", "เซียนพระ", "shopkeeper"}
 local function findRareTarget(keywords)
     local r = hrp()
     if not r then return nil end
-    local best, bestD = nil, math.huge
+    local bestPrompt, bestPromptD = nil, math.huge
+    local bestModel, bestModelD = nil, math.huge
     local function hasAny(str, list)
         local low = tostring(str or ""):lower()
         for _, kw in ipairs(list) do
             if low:find(kw, 1, true) then return true end
+        end
+        return false
+    end
+    local function isPlayerChar(model)
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p.Character == model then return true end
         end
         return false
     end
@@ -1094,24 +1101,49 @@ local function findRareTarget(keywords)
         if inst:IsA("ProximityPrompt") and inst.Enabled then
             local full = inst:GetFullName()
             if not hasAny(full, RARE_EXCLUDE) then
-                local blob = inst.Name .. " " .. inst.ObjectText .. " " .. inst.ActionText .. " " .. (inst.Parent and inst.Parent.Name or "")
+                local blob = full .. " " .. inst.ObjectText .. " " .. inst.ActionText
                 if hasAny(blob, keywords) then
                     local pos = pivotPos(inst.Parent)
                     if pos then
                         local d = flatDist(r.Position, pos)
-                        if d < bestD then
-                            bestD = d
-                            best = {pos = pos, prompt = inst, name = inst.ObjectText ~= "" and inst.ObjectText or inst.Name, dist = d}
+                        if d < bestPromptD then
+                            bestPromptD = d
+                            bestPrompt = {pos = pos, prompt = inst, name = inst.ObjectText ~= "" and inst.ObjectText or (inst.Parent and inst.Parent.Name or inst.Name), dist = d}
                         end
+                    end
+                end
+            end
+        elseif inst:IsA("ClickDetector") then
+            local full = inst:GetFullName()
+            if not hasAny(full, RARE_EXCLUDE) and hasAny(full, keywords) then
+                local pos = pivotPos(inst.Parent)
+                if pos then
+                    local d = flatDist(r.Position, pos)
+                    if d < bestPromptD then
+                        bestPromptD = d
+                        bestPrompt = {pos = pos, click = inst, name = inst.Parent and inst.Parent.Name or inst.Name, dist = d}
+                    end
+                end
+            end
+        elseif inst:IsA("Model") and inst ~= char() and not isPlayerChar(inst) then
+            local full = inst:GetFullName()
+            if not hasAny(full, RARE_EXCLUDE) and hasAny(inst.Name, keywords) then
+                local pos = pivotPos(inst)
+                if pos then
+                    local d = flatDist(r.Position, pos)
+                    if d < bestModelD then
+                        bestModelD = d
+                        local pr = inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+                        bestModel = {pos = pos, prompt = pr, name = inst.Name, dist = d}
                     end
                 end
             end
         end
     end
-    return best
+    return bestPrompt or bestModel
 end
 
-local MONK_KW = {"wanderingmonk", "monk", "ธุดง"}
+local MONK_KW = {"wanderingmonk", "monk", "ธุดง", "พระธุดง", "หลวงพ่อ", "ภิกษุ"}
 local NAGA_KW = {"phayanak", "naga", "พญานาค", "นาคราช", "sacredscripture", "scripture", "คัมภีร์", "frag", "shard", "เศษ"}
 
 local function monkOnce()
@@ -1126,8 +1158,12 @@ local function monkOnce()
     local ok = goTo(t.pos, 4.5, 90, true)
     if not Cfg.HuntMonk or Move.cancel then release(); return end
     dismountHorse()
-    if ok and t.prompt then
-        triggerPrompt(t.prompt)
+    if ok then
+        if t.prompt then
+            triggerPrompt(t.prompt)
+        elseif t.click and type(fireclickdetector) == "function" then
+            pcall(fireclickdetector, t.click)
+        end
         setStatus("พบและกดคุยกับ " .. t.name .. " แล้ว")
         task.wait(2)
     end
@@ -1145,8 +1181,12 @@ local function nagaOnce()
     local ok = goTo(t.pos, 4.0, 90, true)
     if not Cfg.HuntNaga or Move.cancel then release(); return end
     dismountHorse()
-    if ok and t.prompt then
-        triggerPrompt(t.prompt)
+    if ok then
+        if t.prompt then
+            triggerPrompt(t.prompt)
+        elseif t.click and type(fireclickdetector) == "function" then
+            pcall(fireclickdetector, t.click)
+        end
         setStatus("พบและโต้ตอบกับ " .. t.name .. " แล้ว")
         task.wait(2)
     end
