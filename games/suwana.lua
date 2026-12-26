@@ -749,7 +749,9 @@ local function nearestTree()
 end
 local function woodOnce()
     if not (R.WoodReq and R.WoodEvt) then setStatus("ไม่พบระบบตัดไม้"); task.wait(2); return end
-    if not equip(isAxe) then setStatus("ไม่มีขวาน — ซื้อ/ถือขวานก่อน"); task.wait(2); return end
+    if not equip(isAxe) then
+        setStatus("ไม่พบขวานใน Backpack — ลองเดินไปตัดด้วยเครื่องมือที่ถืออยู่")
+    end
     local tree = nearestTree()
     if not tree then setStatus("ไม่เจอต้นสน"); release(); task.wait(2); return end
     local p = pivotPos(tree)
@@ -760,6 +762,7 @@ local function woodOnce()
     local stand = Vector3.new(gx, groundY(gx, gz, p.Y) + 3, gz)
     setStatus("ไปที่ต้นสน")
     if not goTo(stand, 1.2, 70) then release(); return end
+    dismountHorse()
     Wood.active = false
     local t0 = tick()
     local started = false
@@ -809,6 +812,7 @@ local function riceAct(plot, cell, kind)
     if r and (Vector3.new(cell.Position.X, 0, cell.Position.Z) - Vector3.new(r.Position.X, 0, r.Position.Z)).Magnitude > 4 then
         goTo(Vector3.new(cell.Position.X, cell.Position.Y + 3, cell.Position.Z), 1.5, 40)
     end
+    dismountHorse()
     holdAt(Vector3.new(cell.Position.X, cell.Position.Y + 3, cell.Position.Z), cell.Position + Vector3.new(0, 0, 1))
     pcall(function() R.RiceAct:FireServer("cell", pid, idx, kind) end)
     task.wait(kind == "plant" and 1.0 or 1.1)
@@ -969,7 +973,8 @@ local function monkOnce()
         return
     end
     setStatus(string.format("กำลังไปหา %s (%.0f หน่วย)", t.name, t.dist))
-    local ok = goTo(t.pos, 4.5, 45)
+    local ok = goTo(t.pos, 4.5, 60)
+    dismountHorse()
     if ok and t.prompt then
         triggerPrompt(t.prompt)
         setStatus("พบและกดคุยกับ " .. t.name .. " แล้ว")
@@ -986,7 +991,8 @@ local function nagaOnce()
         return
     end
     setStatus(string.format("กำลังไปเก็บ %s (%.0f หน่วย)", t.name, t.dist))
-    local ok = goTo(t.pos, 4.0, 45)
+    local ok = goTo(t.pos, 4.0, 60)
+    dismountHorse()
     if ok and t.prompt then
         triggerPrompt(t.prompt)
         setStatus("พบและโต้ตอบกับ " .. t.name .. " แล้ว")
@@ -1332,22 +1338,33 @@ end
 -- เทเลพอร์ต / จุดสำคัญ
 -- ==========================================
 local POIS = {
-    {"ร้านขายของชำ", {"ThaiGroceryShop_1800", "พ่อค้าร้านชำ"}}, {"ร้านเบ็ดตกปลา", {"FishingShop", "เจ้าของร้านประมง"}},
-    {"ร้านขายอาวุธ", {"SiameseWeaponsShop_1800", "คนขายอาวุธ"}}, {"ตลาดม้า", {"ThaiHorseMarket_1800", "คนขายม้า"}},
-    {"คนรับขายของ", {"คนรับขายของ"}}, {"คนรับซื้อปลา", {"คนรับซื้อปลา"}},
-    {"ยุ้งฉาง", {"RiceFarm_1800", "Stations", "Station_granary"}}, {"คนดูแลช้าง", {"ElephantShop", "คนรับจ้างดูแลช้าง"}},
-    {"ไร่อ้อย", {"SugarcaneField_1800"}}, {"ลังจอบ / ป่าสน", {"MiningToolCrate"}}, {"ท่าตกปลา", {"FishingPier"}},
-    {"ลานวัด (ที่วางไม้กวาด)", {"WatThai_2470", "20_ที่วางไม้กวาด"}}, {"นาข้าว", {"RiceFarm_1800", "Plots"}},
+    {"ปากถ้ำเหมือง", {"MiningCaveEntrance"}, MINE_ENTRANCE_POS},
+    {"จุดแร่ในเหมือง", {"OreSpawnPoints"}, MINE_CORE_POS},
+    {"คนรับขายของ", {"คนรับขายของ"}, SELL_NPC_POS},
+    {"คนรับซื้อปลา", {"คนรับซื้อปลา"}, Vector3.new(-84.79, 16.61, 1140.10)},
+    {"ตลาดม้า", {"ThaiHorseMarket_1800", "คนขายม้า"}, Vector3.new(-235.74, 17.29, -192.80)},
+    {"ร้านขายอาวุธ", {"SiameseWeaponsShop_1800", "คนขายอาวุธ"}, Vector3.new(-23.59, 20.46, 927.28)},
+    {"คนดูแลช้าง", {"ElephantShop", "คนรับจ้างดูแลช้าง"}, Vector3.new(-820.90, 17.00, 620.40)},
+    {"ร้านขายของชำ", {"ThaiGroceryShop_1800", "พ่อค้าร้านชำ"}},
+    {"ร้านเบ็ดตกปลา", {"FishingShop", "เจ้าของร้านประมง"}},
+    {"ยุ้งฉาง", {"RiceFarm_1800", "Stations", "Station_granary"}},
+    {"ไร่อ้อย", {"SugarcaneField_1800"}},
+    {"ท่าตกปลา", {"FishingPier"}},
+    {"ลานวัด (ที่วางไม้กวาด)", {"WatThai_2470", "20_ที่วางไม้กวาด"}},
+    {"นาข้าว", {"RiceFarm_1800", "Plots"}},
     {"หลุมศพโบราณ", {"ThaiCemetery", "DigGraves"}},
+    {"นายบุญมา (ส่งของ)", {"ThaiDeliveryJob", "นายบุญมา"}, Vector3.new(-161.00, 16.93, -90.00)},
+    {"เซียนพระ (เช่าพระเครื่อง)", {"AmuletShop", "เซียนพระ"}, Vector3.new(-1407.98, 3.92, -845.37)},
 }
 local function flyToPOI(entry)
     task.spawn(function()
         local o = findPath(entry[2])
-        local p = pivotPos(o)
+        local p = pivotPos(o) or entry[3]
         if not p then notify("ไม่พบ: " .. entry[1]); return end
         setMode(nil, false)
-        setStatus("บินไป " .. entry[1])
-        goTo(p + Vector3.new(0, 3, 3), 3, 120)
+        setStatus("กำลังเดินทางไป " .. entry[1])
+        goTo(p + Vector3.new(0, 2, 0), 5, 140)
+        dismountHorse()
         setStatus("ถึงแล้ว: " .. entry[1])
     end)
 end
