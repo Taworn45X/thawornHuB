@@ -267,6 +267,13 @@ local function clickHorseButtonInGui()
     return false
 end
 
+local function pivotPos(o)
+    if not o then return nil end
+    if o:IsA("Model") then local ok, c = pcall(function() return o:GetPivot() end); return ok and c.Position or nil end
+    if o:IsA("BasePart") then return o.Position end
+    return nil
+end
+
 local function findNearbyHorse(maxDist)
     local r = hrp()
     if not r then return nil end
@@ -660,12 +667,7 @@ local function release()
     end
 end
 
-local function pivotPos(o)
-    if not o then return nil end
-    if o:IsA("Model") then local ok, c = pcall(function() return o:GetPivot() end); return ok and c.Position or nil end
-    if o:IsA("BasePart") then return o.Position end
-    return nil
-end
+-- (pivotPos ถูกย้ายขึ้นไปไว้ด้านบนแล้วก่อน findNearbyHorse)
 
 -- ==========================================
 -- เครื่องมือ (จอบ / ขวาน)
