@@ -644,7 +644,28 @@ local function attachHooks()
             return
         end
         entry.t = math.floor(os.clock() * 1000) / 1000
-        table.insert(liveTraffic, entry)
+        local cleanEntry = sanitizeForJson(entry, 0)
+        local okTest = pcall(HttpService.JSONEncode, HttpService, cleanEntry)
+        if not okTest then
+            local fallbackArgs = {}
+            if type(entry.args) == "table" then
+                for i, v in ipairs(entry.args) do
+                    fallbackArgs[i] = tostring(v)
+                end
+            end
+            cleanEntry = {
+                t = entry.t,
+                dir = tostring(entry.dir),
+                fromExecutor = entry.fromExecutor and true or false,
+                method = tostring(entry.method),
+                class = tostring(entry.class),
+                remote = tostring(entry.remote),
+                caller = entry.caller and tostring(entry.caller) or nil,
+                args = fallbackArgs,
+                __sanitizedArgs = true
+            }
+        end
+        table.insert(liveTraffic, cleanEntry)
     end
 
     -- Outbound: __namecall hook for FireServer / InvokeServer
