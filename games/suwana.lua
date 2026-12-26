@@ -131,7 +131,7 @@ local function setStatus(s) State.status = s end
 -- ==========================================
 -- เอนจินเคลื่อนที่ v2.0: WalkPath (Pathfinding + กันวน/กันลอย) / GroundGlide / Fly
 -- ==========================================
-local Move = {target = nil, hold = nil, cancel = false}
+local Move = {target = nil, hold = nil, cancel = false, seq = 0}
 local function groundY(x, z, fallbackY)
     local p = RaycastParams.new()
     p.FilterType = Enum.RaycastFilterType.Exclude
@@ -305,29 +305,43 @@ local function findNearbyHorse(maxDist)
     return bestOwn or bestAny
 end
 
-local function mountHorseObj(horse)
+local function mountHorseObj(horse, mySeq)
     if not horse then return false end
     local r, h = hrp(), hum()
     if not r or not h then return false end
 
     setStatus(string.format("เดินไปขึ้นม้า (ห่าง %.0f หน่วย)...", horse.dist))
     local walkT = tick()
-    while alive and not isSeated() and (tick() - walkT) < 5 do
+    local lastPos = r.Position
+    local lastCheckT = tick()
+    while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and (tick() - walkT) < 5 do
         r, h = hrp(), hum()
         if not r or not h then return false end
         local hp = pivotPos(horse.model) or horse.pos
         local d = flatDist(r.Position, hp)
         if d <= 9 then break end
         h:MoveTo(hp)
+        if (tick() - lastCheckT) >= 1.0 then
+            if flatDist(r.Position, lastPos) < 1.2 then
+                h.Jump = true
+            end
+            lastPos = r.Position
+            lastCheckT = tick()
+        end
         task.wait(0.12)
     end
 
+    if not alive or Move.cancel or mySeq ~= Move.seq then return false end
     if isSeated() then return true end
     if horse.prompt and horse.prompt.Enabled then
         if type(fireproximityprompt) == "function" then
             pcall(fireproximityprompt, horse.prompt)
         end
-        if VIM then
+        local w0 = tick()
+        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and (tick() - w0) < 0.6 do
+            task.wait(0.08)
+        end
+        if not isSeated() and not Move.cancel and mySeq == Move.seq and VIM then
             pcall(function()
                 VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game)
                 task.wait(0.08)
@@ -337,26 +351,29 @@ local function mountHorseObj(horse)
     end
 
     local waitT = tick()
-    while alive and not isSeated() and (tick() - waitT) < 1.2 do
+    while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and (tick() - waitT) < 1.0 do
         task.wait(0.1)
     end
 
-    if not isSeated() and horse.seat and h then
+    if not isSeated() and not Move.cancel and mySeq == Move.seq and horse.seat and h then
         pcall(function() horse.seat:Sit(h) end)
         task.wait(0.3)
     end
     return isSeated()
 end
 
-local function trySummonHorse()
+local function trySummonHorse(mySeq)
     if not Cfg.AutoHorse or isSeated() then return isSeated() end
+    if not alive or Move.cancel or mySeq ~= Move.seq then return false end
     if (tick() - lastHorseFailT) < 20 then return false end
 
     -- 1. ถ้ามีม้าอยู่ใกล้ๆ แล้ว เดินไปขึ้นเลยไม่ต้องเรียกซ้ำ
     local horse = findNearbyHorse(55)
     if horse then
-        if mountHorseObj(horse) then return true end
+        if mountHorseObj(horse, mySeq) then return true end
     end
+
+    if not alive or Move.cancel or mySeq ~= Move.seq then return false end
 
     -- 2. กด H เรียกม้า (หรือกดปุ่มเรียกม้าใน PlayerGui บน MuMu)
     setStatus("กำลังกด H เรียกม้า...")
@@ -368,24 +385,25 @@ local function trySummonHorse()
         end)
     end
     local t0 = tick()
-    while alive and not isSeated() and not horse and (tick() - t0) < 1.2 do
+    while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t0) < 1.2 do
         horse = findNearbyHorse(65)
         task.wait(0.12)
     end
 
-    if not horse and not isSeated() then
+    if not horse and not isSeated() and not Move.cancel and mySeq == Move.seq then
         clickHorseButtonInGui()
         local t1 = tick()
-        while alive and not isSeated() and not horse and (tick() - t1) < 1.5 do
+        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t1) < 1.5 do
             horse = findNearbyHorse(65)
             task.wait(0.12)
         end
     end
 
+    if not alive or Move.cancel or mySeq ~= Move.seq then return false end
     if isSeated() then return true end
 
     -- 3. เจอม้าที่เพิ่งเกิดแล้ว -> เดินไปขึ้นม้าจริง!
-    if horse and mountHorseObj(horse) then
+    if horse and mountHorseObj(horse, mySeq) then
         setStatus("ขึ้นม้าแล้ว — ออกเดินทาง!")
         return true
     end
@@ -434,23 +452,25 @@ local function computeSmartPath(fromPos, toPos)
     return {}
 end
 
-local function walkPathTo(pos, stopDist, timeout)
+local function walkPathTo(pos, stopDist, timeout, allowHorse)
     local r, h = hrp(), hum()
     if not r or not h then return false end
     stopDist = math.max(stopDist or 3.5, 4.5)
     timeout = timeout or 60
     local t0 = tick()
     Move.cancel = false
+    local mySeq = Move.seq
 
+    local useHorse = (allowHorse ~= false) and Cfg.AutoHorse
     local initDist = flatDist(r.Position, pos)
     local usedHorse = false
-    if Cfg.AutoHorse and initDist > (Cfg.HorseMinDist or 55) then
+    if useHorse and initDist > (Cfg.HorseMinDist or 55) then
         setStatus(string.format("เรียกม้าเดินทาง (อีก %.0f หน่วย)...", initDist))
-        usedHorse = trySummonHorse()
+        usedHorse = trySummonHorse(mySeq)
     end
 
     local stuckCount = 0
-    while alive and not Move.cancel and (tick() - t0) < timeout do
+    while alive and not Move.cancel and mySeq == Move.seq and (tick() - t0) < timeout do
         r, h = hrp(), hum()
         if not r or not h then break end
         local dTotal = flatDist(r.Position, pos)
@@ -587,24 +607,26 @@ local function walkPathTo(pos, stopDist, timeout)
             end
         end
     end
-    if isSeated() or usedHorse then dismountHorse() end
+    if not Move.cancel and mySeq == Move.seq and (isSeated() or usedHorse) then dismountHorse() end
     r = hrp()
-    return r ~= nil and flatDist(r.Position, pos) <= (stopDist + 1.5)
+    return not Move.cancel and mySeq == Move.seq and r ~= nil and flatDist(r.Position, pos) <= (stopDist + 1.5)
 end
 
-local function goTo(pos, stop, timeout)
+local function goTo(pos, stop, timeout, allowHorse)
     local r = hrp()
     if not r then return false end
     if Cfg.InstantTP then r.CFrame = CFrame.new(pos); return true end
     if Cfg.MoveMode == "WalkPath" then
         Move.hold = nil
         Move.target = nil
-        return walkPathTo(pos, stop or 3.5, timeout or 45)
+        return walkPathTo(pos, stop or 3.5, timeout or 45, allowHorse)
     end
     Move.hold = nil
     Move.target = pos
+    Move.cancel = false
+    local mySeq = Move.seq
     local t0 = tick()
-    while alive and Move.target do
+    while alive and not Move.cancel and mySeq == Move.seq and Move.target do
         r = hrp()
         if not r then break end
         if (r.Position - pos).Magnitude <= (stop or 1.5) then break end
@@ -613,7 +635,7 @@ local function goTo(pos, stop, timeout)
     end
     Move.target = nil
     r = hrp()
-    return r ~= nil and (r.Position - pos).Magnitude <= (stop or 1.5) + 1
+    return not Move.cancel and mySeq == Move.seq and r ~= nil and (r.Position - pos).Magnitude <= (stop or 1.5) + 1
 end
 local function holdAt(pos, lookAtPos)
     if Cfg.MoveMode == "WalkPath" then
@@ -624,6 +646,7 @@ local function holdAt(pos, lookAtPos)
     Move.hold = (look - pos).Magnitude > 0.1 and CFrame.lookAt(pos, look) or CFrame.new(pos)
 end
 local function release()
+    Move.seq = Move.seq + 1
     Move.hold = nil
     Move.target = nil
     Move.cancel = true
@@ -705,7 +728,7 @@ local function doSell()
     local p = pivotPos(npc) or SELL_NPC_POS
     local back = hrp() and hrp().Position
     setStatus("กำลังไปขายของที่คนรับขายของ...")
-    if goTo(p + Vector3.new(0, 0, 4), 5, 120) then
+    if goTo(p + Vector3.new(0, 0, 4), 5, 120) and not Move.cancel then
         dismountHorse()
         task.wait(0.3)
         local ok, a, b = pcall(function() return R.ItemTrade:InvokeServer("SellAll") end)
@@ -713,7 +736,7 @@ local function doSell()
         notify("ขายของ: " .. (ok and tostring(a) .. " " .. tostring(b or "") or "ผิดพลาด"))
     end
     lastSell = tick()
-    if back and Cfg.AutoSell then goTo(back, 3, 90) end
+    if back and Cfg.AutoSell and State.mode ~= nil and not Move.cancel then goTo(back, 3, 90) end
 end
 local function gate()
     if Cfg.AutoSell and tick() - lastSell > Cfg.SellEvery then pcall(doSell) end
@@ -760,19 +783,16 @@ local function mineOnce()
         local ep = pivotPos(entrance) or MINE_ENTRANCE_POS
         if r and flatDist(r.Position, ep) > 25 and flatDist(r.Position, MINE_CORE_POS) > 120 then
             setStatus("ยังไม่เจอแร่ — กำลังขี่ม้า/เดินไปปากถ้ำเหมือง...")
-            goTo(ep, 10, 120)
+            if not goTo(ep, 10, 120, true) or not Cfg.Mine or Move.cancel then release(); return end
             dismountHorse()
             task.wait(0.4)
             n = nearestOre()
         end
-        if not n then
+        if not n and Cfg.Mine and not Move.cancel then
             r = hrp()
             if r and flatDist(r.Position, MINE_CORE_POS) > 20 then
                 setStatus("ลงม้าแล้ว — เดินเข้าโซนแร่ในเหมือง...")
-                local prevHorse = Cfg.AutoHorse
-                Cfg.AutoHorse = false
-                goTo(MINE_CORE_POS, 12, 90)
-                Cfg.AutoHorse = prevHorse
+                if not goTo(MINE_CORE_POS, 12, 90, false) or not Cfg.Mine or Move.cancel then release(); return end
                 task.wait(0.6)
                 n = nearestOre()
             end
@@ -933,7 +953,8 @@ local function buySeeds()
     local p = pivotPos(st)
     if not p then notify("ไม่พบยุ้งฉาง"); return end
     setStatus("ไปซื้อเมล็ดที่ยุ้งฉาง")
-    if goTo(p + Vector3.new(0, 2, 4), 4, 90) then
+    if goTo(p + Vector3.new(0, 2, 4), 4, 90) and not Move.cancel then
+        dismountHorse()
         task.wait(0.3)
         local ok, a, b = pcall(function() return R.RiceShop:InvokeServer("buy", "rice_seed", Cfg.SeedBuy) end)
         notify("ซื้อเมล็ด: " .. (ok and (tostring(a) .. " " .. tostring(b or "")) or "ผิดพลาด"))
@@ -1006,7 +1027,8 @@ local function sweepOnce()
     local part = best.Parent
     local pos = part:IsA("Attachment") and part.WorldPosition or pivotPos(part)
     setStatus("ไปกวาดลาน")
-    if goTo(pos + Vector3.new(0, 1.5, 2.5), 1.5, 70) then
+    if goTo(pos + Vector3.new(0, 1.5, 2.5), 1.5, 70) and not Move.cancel then
+        dismountHorse()
         holdAt(pos + Vector3.new(0, 1.5, 2.5), pos)
         pcall(function() best:InputHoldBegin() end)
         task.wait((best.HoldDuration or 0.8) + 0.25)
@@ -1118,7 +1140,12 @@ if R.StrikeWarn and R.StrikeWarn:IsA("RemoteEvent") then
             local away = (Vector3.new(r.Position.X - pos.X, 0, r.Position.Z - pos.Z))
             away = away.Magnitude > 0.1 and away.Unit or Vector3.new(1, 0, 0)
             local safePos = r.Position + away * 24
-            h:MoveTo(safePos)
+            if isSeated() then
+                steerHorseToward(safePos)
+                task.delay(0.8, stopHorseMotion)
+            else
+                h:MoveTo(safePos)
+            end
             notify(string.format("⚡ หลบฟ้าผ่า! (%.1f หน่วย)", d))
         end
     end))
@@ -1469,10 +1496,13 @@ local function flyToPOI(entry)
         local p = pivotPos(o) or entry[3]
         if not p then notify("ไม่พบ: " .. entry[1]); return end
         setMode(nil, false)
+        local mySeq = Move.seq
         setStatus("กำลังเดินทางไป " .. entry[1])
-        goTo(p + Vector3.new(0, 2, 0), 5, 140)
-        dismountHorse()
-        setStatus("ถึงแล้ว: " .. entry[1])
+        local arrived = goTo(p + Vector3.new(0, 2, 0), 5, 140)
+        if mySeq == Move.seq and not Move.cancel then
+            dismountHorse()
+            setStatus(arrived and ("ถึงแล้ว: " .. entry[1]) or ("หยุด/ไปไม่ถึง: " .. entry[1]))
+        end
     end)
 end
 
