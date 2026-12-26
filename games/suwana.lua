@@ -880,7 +880,22 @@ local function woodOnce()
         setStatus("ไม่พบขวานใน Backpack — ลองเดินไปตัดด้วยเครื่องมือที่ถืออยู่")
     end
     local tree = nearestTree()
-    if not tree then setStatus("ไม่เจอต้นสน"); release(); task.wait(2); return end
+    if not tree then
+        local pf = findPath({"PineForest"})
+        local pp = pivotPos(pf)
+        local r = hrp()
+        if pp and r and flatDist(r.Position, pp) > 25 then
+            setStatus("ยังไม่เจอต้นสน — กำลังไปป่าสน...")
+            if not goTo(pp, 15, 120, true) or not Cfg.Wood or Move.cancel then release(); return end
+            tree = nearestTree()
+        end
+        if not tree then
+            setStatus("ไม่เจอต้นสน — รอเกิดใหม่")
+            release()
+            task.wait(2)
+            return
+        end
+    end
     local p = pivotPos(tree)
     local r = hrp()
     local away = Vector3.new(r.Position.X - p.X, 0, r.Position.Z - p.Z)
@@ -1044,45 +1059,49 @@ end
 -- ระบบ v2.0: ล่าพระธุดงค์ · เศษพญานาค/คัมภีร์ · บอส · หลบฟ้าผ่า · Bank HUD
 -- ==========================================
 local function triggerPrompt(pr)
-    if not pr then return false end
+    if not pr or not pr.Enabled then return false end
     if type(fireproximityprompt) == "function" then
         local ok = pcall(fireproximityprompt, pr)
         if ok then return true end
     end
-    return false
+    local okHold = pcall(function()
+        pr:InputHoldBegin()
+        task.wait((pr.HoldDuration or 0.5) + 0.15)
+        pr:InputHoldEnd()
+    end)
+    return okHold
 end
+
+local RARE_EXCLUDE = {"amuletshop", "เซียนพระ", "shopkeeper"}
 
 local function findRareTarget(keywords)
     local r = hrp()
     if not r then return nil end
     local best, bestD = nil, math.huge
-    local function matches(str)
+    local function hasAny(str, list)
         local low = tostring(str or ""):lower()
-        for _, kw in ipairs(keywords) do
+        for _, kw in ipairs(list) do
             if low:find(kw, 1, true) then return true end
         end
         return false
     end
-    for _, inst in ipairs(workspace:GetDescendants()) do
+    local desc = workspace:GetDescendants()
+    for i = 1, #desc do
+        local inst = desc[i]
+        if i % 1500 == 0 then task.wait() end
         if inst:IsA("ProximityPrompt") and inst.Enabled then
-            local blob = inst.Name .. " " .. inst.ObjectText .. " " .. inst.ActionText .. " " .. (inst.Parent and inst.Parent.Name or "")
-            if matches(blob) then
-                local pos = pivotPos(inst.Parent)
-                if pos then
-                    local d = (pos - r.Position).Magnitude
-                    if d < bestD then
-                        bestD = d
-                        best = {pos = pos, prompt = inst, name = inst.ObjectText ~= "" and inst.ObjectText or inst.Name, dist = d}
+            local full = inst:GetFullName()
+            if not hasAny(full, RARE_EXCLUDE) then
+                local blob = inst.Name .. " " .. inst.ObjectText .. " " .. inst.ActionText .. " " .. (inst.Parent and inst.Parent.Name or "")
+                if hasAny(blob, keywords) then
+                    local pos = pivotPos(inst.Parent)
+                    if pos then
+                        local d = flatDist(r.Position, pos)
+                        if d < bestD then
+                            bestD = d
+                            best = {pos = pos, prompt = inst, name = inst.ObjectText ~= "" and inst.ObjectText or inst.Name, dist = d}
+                        end
                     end
-                end
-            end
-        elseif inst:IsA("Model") and matches(inst.Name) and inst ~= char() then
-            local pos = pivotPos(inst)
-            if pos then
-                local d = (pos - r.Position).Magnitude
-                if d < bestD then
-                    bestD = d
-                    best = {pos = pos, prompt = inst:FindFirstChildWhichIsA("ProximityPrompt", true), name = inst.Name, dist = d}
                 end
             end
         end
@@ -1090,8 +1109,8 @@ local function findRareTarget(keywords)
     return best
 end
 
-local MONK_KW = {"monk", "ธุดง", "พระ"}
-local NAGA_KW = {"phayanak", "naga", "พญานาค", "นาคราช", "scripture", "คัมภีร์", "frag", "shard", "เศษ"}
+local MONK_KW = {"wanderingmonk", "monk", "ธุดง"}
+local NAGA_KW = {"phayanak", "naga", "พญานาค", "นาคราช", "sacredscripture", "scripture", "คัมภีร์", "frag", "shard", "เศษ"}
 
 local function monkOnce()
     setStatus("กำลังค้นหาพระธุดงค์...")
@@ -1102,7 +1121,8 @@ local function monkOnce()
         return
     end
     setStatus(string.format("กำลังไปหา %s (%.0f หน่วย)", t.name, t.dist))
-    local ok = goTo(t.pos, 4.5, 60)
+    local ok = goTo(t.pos, 4.5, 90, true)
+    if not Cfg.HuntMonk or Move.cancel then release(); return end
     dismountHorse()
     if ok and t.prompt then
         triggerPrompt(t.prompt)
@@ -1120,7 +1140,8 @@ local function nagaOnce()
         return
     end
     setStatus(string.format("กำลังไปเก็บ %s (%.0f หน่วย)", t.name, t.dist))
-    local ok = goTo(t.pos, 4.0, 60)
+    local ok = goTo(t.pos, 4.0, 90, true)
+    if not Cfg.HuntNaga or Move.cancel then release(); return end
     dismountHorse()
     if ok and t.prompt then
         triggerPrompt(t.prompt)
@@ -1210,9 +1231,13 @@ local function triggerCultivateStep()
     if R.CultReq then
         if R.CultReq:IsA("RemoteFunction") then
             local ok, res = pcall(function() return R.CultReq:InvokeServer("Train") end)
-            if ok then
-                State.cultStatus = tostring(res or "ส่งคำขอแล้ว")
+            if ok and res ~= false and res ~= nil then
+                State.cultStatus = tostring(res)
                 fired = true
+            elseif ok then
+                State.cultStatus = "เซิร์ฟเวอร์ตอบ: " .. tostring(res) .. " (ยังไม่ยืนยัน arg)"
+            else
+                State.cultStatus = "เรียก Remote ไม่สำเร็จ: " .. tostring(res)
             end
         elseif R.CultReq:IsA("RemoteEvent") then
             pcall(function() R.CultReq:FireServer("Train") end)
