@@ -502,9 +502,61 @@ local dumpPayload = {
 
 -- activeHost already discovered via parallel /health probe at startup
 
+local function sanitizeForJson(val, depth, seen)
+    depth = depth or 0
+    local t = typeof(val)
+    if t == "number" then
+        if val ~= val or val == math.huge or val == -math.huge then
+            return tostring(val)
+        end
+        return val
+    elseif t == "string" or t == "boolean" or t == "nil" then
+        return val
+    elseif t == "table" then
+        if depth >= 12 then return "{...}" end
+        seen = seen or {}
+        if seen[val] then return "<cycle>" end
+        seen[val] = true
+
+        local isArr = true
+        local count = 0
+        for k in pairs(val) do
+            count = count + 1
+            if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
+                isArr = false
+                break
+            end
+        end
+        if isArr then
+            for i = 1, count do
+                if val[i] == nil then
+                    isArr = false
+                    break
+                end
+            end
+        end
+
+        local out = {}
+        if isArr then
+            for i = 1, count do
+                out[i] = sanitizeForJson(val[i], depth + 1, seen)
+            end
+        else
+            for k, v in pairs(val) do
+                out[tostring(k)] = sanitizeForJson(v, depth + 1, seen)
+            end
+        end
+        seen[val] = nil
+        return out
+    else
+        return tostring(val)
+    end
+end
+
 local function sendDump(silent)
     dumpPayload.timestamp = os.time()
-    local okEnc, jsonBody = pcall(HttpService.JSONEncode, HttpService, dumpPayload)
+    local cleanPayload = sanitizeForJson(dumpPayload, 0)
+    local okEnc, jsonBody = pcall(HttpService.JSONEncode, HttpService, cleanPayload)
     if not okEnc or type(jsonBody) ~= "string" then
         if not silent then
             notify("AutoDump Error", "❌ JSONEncode ล้มเหลว: " .. tostring(jsonBody), 8)
