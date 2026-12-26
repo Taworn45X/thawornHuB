@@ -575,7 +575,7 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
             local lastCheckT = tick()
             local needRecompute = false
             for idx = 2, #wps do
-                if not alive or Move.cancel or (tick() - t0) >= timeout then break end
+                if not alive or Move.cancel or mySeq ~= Move.seq or (tick() - t0) >= timeout then break end
                 r, h = hrp(), hum()
                 if not r or not h then break end
                 if flatDist(r.Position, pos) <= stopDist then
@@ -594,7 +594,7 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
                 if isSeated() then steerHorseToward(wp.Position) else h:MoveTo(wp.Position) end
 
                 local wpT = tick()
-                while alive and not Move.cancel and (tick() - wpT) < 2.2 do
+                while alive and not Move.cancel and mySeq == Move.seq and (tick() - wpT) < 2.2 do
                     r, h = hrp(), hum()
                     if not r or not h then break end
                     if flatDist(r.Position, pos) <= stopDist then
@@ -621,7 +621,8 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
                                 else
                                     h.Jump = true
                                 end
-                                local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
+                                local eDir, eLen = findOpenEscapeDir(r.Position)
+                                local side = (eDir and eLen > 6) and (eDir * math.min(eLen - 1, 14)) or (r.CFrame.RightVector * ((stuckCount % 2 == 0) and 8 or -8))
                                 if isSeated() then steerHorseToward(r.Position + side) else h:MoveTo(r.Position + side) end
                                 task.wait(0.4)
                                 if stuckCount >= 3 then break end
