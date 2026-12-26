@@ -1156,7 +1156,7 @@ local T = {
     acc = Color3.fromRGB(240, 176, 64), acc2 = Color3.fromRGB(255, 112, 84), on = Color3.fromRGB(64, 200, 130), off = Color3.fromRGB(62, 68, 92),
     red = Color3.fromRGB(235, 80, 90),
 }
-local FONT = Enum.Font.GothamBold
+local FONT = Enum.Font.GothamMedium
 local FONTB = Enum.Font.GothamBold
 
 local function mk(cls, props, parent)
@@ -1204,7 +1204,7 @@ local logo = round(mk("Frame", {Size = UDim2.fromOffset(30, 30), Position = UDim
 mk("UIGradient", {Color = ColorSequence.new(T.acc, T.acc2), Rotation = 45}, logo)
 mk("TextLabel", {Text = "T", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = FONTB, TextSize = 18, TextColor3 = Color3.new(1, 1, 1)}, logo)
 mk("TextLabel", {Text = "thawornHuB · SUWANA", Size = UDim2.fromOffset(220, 22), Position = UDim2.fromOffset(52, 5), BackgroundTransparency = 1, Font = FONTB, TextSize = 16, TextColor3 = T.text, TextXAlignment = Enum.TextXAlignment.Left}, top)
-mk("TextLabel", {Text = "ออโต้ครบระบบ · ระบบตกปลากรอบเขียว 100%", Size = UDim2.fromOffset(260, 16), Position = UDim2.fromOffset(52, 25), BackgroundTransparency = 1, Font = FONT, TextSize = 11, TextColor3 = T.sub, TextXAlignment = Enum.TextXAlignment.Left}, top)
+mk("TextLabel", {Text = "v2.0 · WalkPath · ล่าของหายาก · หลบฟ้าผ่า", Size = UDim2.fromOffset(380, 16), Position = UDim2.fromOffset(52, 25), BackgroundTransparency = 1, Font = FONT, TextSize = 11, TextColor3 = T.sub, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd}, top)
 local body = mk("Frame", {Size = UDim2.new(1, 0, 1, -46), Position = UDim2.fromOffset(0, 46), BackgroundTransparency = 1}, win)
 
 local function topBtn(txt, xOff, col, cb)
@@ -1264,9 +1264,9 @@ local function showTab(name)
         b.TextColor3 = sel and Color3.fromRGB(30, 22, 8) or T.sub
     end
 end
-local function newTab(name, glyph)
+local function newTab(name)
     order = order + 1
-    local b = round(mk("TextButton", {Text = "  " .. glyph .. "  " .. name, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = T.acc, BackgroundTransparency = 1, BorderSizePixel = 0, Font = FONT, TextSize = 13, TextColor3 = T.sub, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = order, AutoButtonColor = false}, side), 9)
+    local b = round(mk("TextButton", {Text = "   " .. name, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = T.acc, BackgroundTransparency = 1, BorderSizePixel = 0, Font = FONT, TextSize = 13, TextColor3 = T.sub, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = order, AutoButtonColor = false}, side), 9)
     local pg = mk("ScrollingFrame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.line, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false}, content)
     mk("UIListLayout", {Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder}, pg)
     mk("UIPadding", {PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 6)}, pg)
@@ -1361,9 +1361,9 @@ end
 local px = function(v) return tostring(v) .. " หน่วย/วิ" end
 
 -- ----- แท็บ: ฟาร์ม -----
-local farm = newTab("ฟาร์ม", "*")
+local farm = newTab("ฟาร์ม")
 farm.section("เลือกโหมด (เปิดได้ทีละโหมด)")
-modeToggle(farm, "ออโต้ขุดแร่", "Mine", "บินไปหาแร่ใกล้สุด แล้วขุดต่อเนื่อง (ต้องมีจอบ)")
+modeToggle(farm, "ออโต้ขุดแร่", "Mine", "เดินไปหาแร่ใกล้สุด แล้วขุดต่อเนื่อง (ต้องมีจอบ)")
 modeToggle(farm, "ออโต้ตัดไม้", "Wood", "ตัดต้นสน + กดจังหวะ skill-check อัตโนมัติ (ต้องมีขวาน)")
 modeToggle(farm, "ออโต้นาข้าว", "Rice", "ซื้อเมล็ด · ปลูก · เกี่ยวข้าว ในแปลงของคุณ")
 modeToggle(farm, "ออโต้กวาดลานวัด", "Sweep", "กวาดตามจุด SweepPrompt ที่วัด")
@@ -1380,7 +1380,7 @@ for _, id in ipairs({"copper", "iron", "gold", "diamond", "emerald"}) do
 end
 
 -- ----- แท็บ: นาข้าว -----
-local ricetab = newTab("นาข้าว", "~")
+local ricetab = newTab("นาข้าว")
 ricetab.section("ตั้งค่านา")
 ricetab.toggle("จองแปลงว่างอัตโนมัติ", Cfg, "RiceClaim", nil, "ถ้ายังไม่มีแปลง จะปลูกในแปลงว่างเพื่อจอง")
 ricetab.toggle("ปลูกข้าว", Cfg, "RicePlant")
@@ -1390,7 +1390,7 @@ ricetab.slider("จำนวนเมล็ดต่อครั้ง", "SeedBu
 ricetab.label(function() return string.format("ในย่าม: เมล็ด %d · ข้าวเปลือก %d · ข้าวสาร %d", State.bag.rice_seed or 0, State.bag.rice_paddy or 0, State.bag.rice_milled or 0) end)
 
 -- ----- แท็บ: ล่าของหายาก / บอส -----
-local rareTab = newTab("ล่าของหายาก / บอส", "!")
+local rareTab = newTab("ล่าของหายาก")
 rareTab.section("ตามหาอัตโนมัติ (ใช้ WalkPath ไม่ลอย/ไม่วน)")
 modeToggle(rareTab, "Auto ตามหาพระธุดงค์", "HuntMonk", "สแกนหา WanderingMonk เดินไปกดคุยอัตโนมัติ")
 modeToggle(rareTab, "Auto ตามล่าเศษพญานาค / คัมภีร์", "HuntNaga", "สแกนหา Phayanak / SacredScripture เดินไปเก็บ")
@@ -1408,7 +1408,7 @@ rareTab.button("สแกนหาเศษพญานาค/คัมภีร
 end)
 
 -- ----- แท็บ: ขาย/รางวัล -----
-local eco = newTab("ขาย / เงิน", "$")
+local eco = newTab("ขาย / เงิน")
 eco.section("ขายของ")
 eco.toggle("ขายอัตโนมัติเป็นรอบ", Cfg, "AutoSell", nil, "ไปหาคนรับขายของ แล้วกดขายทั้งหมดตามเวลาที่ตั้ง")
 eco.slider("ขายทุกกี่วินาที", "SellEvery", 30, 600, 15, function(v) return v .. " วิ" end)
@@ -1435,7 +1435,7 @@ eco.button("รับรางวัลรายวันตอนนี้", fu
 eco.label(function() return "เงินปัจจุบัน: " .. tostring(State.money or "?") end)
 
 -- ----- แท็บ: ตกปลา -----
-local fishtab = newTab("ตกปลา", ">")
+local fishtab = newTab("ตกปลา")
 fishtab.section("มินิเกมดึงปลา (ขยายกรอบ 100%)")
 fishtab.toggle("ขยายกรอบเขียวเต็มราง 100%", Cfg, "FishBigZone", function(v, paint)
     Cfg.FishBigZone = v; paint(); save()
@@ -1461,7 +1461,7 @@ fishtab.button("Sync ลอบดักปลา (TrapAction)", function()
 end)
 
 -- ----- แท็บ: เทเลพอร์ต -----
-local tp = newTab("ไปจุดต่าง ๆ", "@")
+local tp = newTab("ไปจุดต่าง ๆ")
 tp.section("เลือกจุดเกิดด่วน (SpawnSelect)")
 tp.button("ตั้งจุดเกิด: วัด (temple)", function()
     if R.SpawnSelect then pcall(function() R.SpawnSelect:FireServer("Choose", "temple") end); notify("เลือกจุดเกิด: วัด") end
@@ -1473,7 +1473,7 @@ tp.section("เดิน / บินไปตามโหมดการเด�
 for _, e in ipairs(POIS) do tp.button(e[1], function() flyToPOI(e) end) end
 
 -- ----- แท็บ: ESP -----
-local espTab = newTab("ESP", "o")
+local espTab = newTab("ESP")
 espTab.section("มองทะลุ")
 espTab.toggle("แร่", Cfg, "ESPOre", nil, "ชื่อแร่ + ระยะ แยกสีตามชนิด")
 espTab.toggle("ต้นสน", Cfg, "ESPTree")
@@ -1482,7 +1482,7 @@ espTab.toggle("NPC / จุดสำคัญ", Cfg, "ESPNpc", nil, "ร้า�
 espTab.slider("ระยะ ESP", "ESPDist", 50, 1000, 25, function(v) return v .. " หน่วย" end)
 
 -- ----- แท็บ: ภาพ/อื่นๆ -----
-local vis = newTab("ภาพ / อื่น ๆ", "+")
+local vis = newTab("ภาพ / อื่น ๆ")
 vis.section("ภาพ")
 vis.toggle("Fullbright (สว่างตลอด)", Cfg, "Fullbright")
 vis.toggle("ลบเบลอ / ความลึกภาพ", Cfg, "NoBlur")
@@ -1495,13 +1495,13 @@ vis.section("ระบบ")
 vis.toggle("Anti-AFK", Cfg, "AntiAFK", nil, "กันโดนเตะเพราะไม่ขยับ")
 
 -- ----- แท็บ: สถิติ -----
-local info = newTab("สถิติ", "#")
+local info = newTab("สถิติ")
 info.section("ผลงานรอบนี้")
 info.label(function() return string.format("ขุดแร่ %d · ตัดไม้ %d (กดจังหวะ %d)", Stat.mined, Stat.chopped, Stat.press) end)
 info.label(function() return string.format("ปลูก %d · เกี่ยว %d · กวาด %d · ขาย %d รอบ", Stat.planted, Stat.harvested, Stat.swept, Stat.sold) end)
 
 -- ----- แท็บ: ตั้งค่า -----
-local set = newTab("ตั้งค่า", "=")
+local set = newTab("ตั้งค่า")
 set.section("หน้าต่าง")
 set.choice("ปุ่มซ่อน/แสดง UI", "ToggleKey", {"RightControl", "RightShift", "LeftAlt", "Insert", "Home", "End", "F4", "F6"})
 set.slider("ขนาด UI", "Scale", 0.6, 1.4, 0.05, function(v) return math.floor(v * 100) .. "%" end)
@@ -1511,7 +1511,45 @@ set.button("เซฟค่าตอนนี้", function() pcall(function() i
 set.button("หยุดทุกโหมด", function() setMode(nil, false) end)
 set.button("ปิดสคริปต์ทั้งหมด", function() _G.__THAWORN_SUWANA_STOP() end, T.red)
 
-showTab("ตกปลา")
+-- ปุ่มลอยสำหรับมือถือ / MuMu (แตะเพื่อซ่อน-แสดง UI และลากย้ายได้)
+local pill = round(mk("TextButton", {
+    Name = "FloatingToggle",
+    Text = "T",
+    Size = UDim2.fromOffset(42, 42),
+    Position = UDim2.new(0, 16, 0, 72),
+    BackgroundColor3 = T.panel,
+    BackgroundTransparency = 0.08,
+    Font = FONTB,
+    TextSize = 18,
+    TextColor3 = T.acc,
+    BorderSizePixel = 0,
+    AutoButtonColor = false,
+    Active = true,
+}, gui), 21)
+stroke(pill, T.acc, 1.4, 0.25)
+do
+    local pDrag, pMoved, pStart, pOrigin = false, false, nil, nil
+    pill.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            pDrag, pMoved, pStart, pOrigin = true, false, i.Position, pill.Position
+        end
+    end)
+    bind(UIS.InputChanged:Connect(function(i)
+        if pDrag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - pStart
+            if d.Magnitude > 6 then pMoved = true end
+            pill.Position = UDim2.new(pOrigin.X.Scale, pOrigin.X.Offset + d.X / scale.Scale, pOrigin.Y.Scale, pOrigin.Y.Offset + d.Y / scale.Scale)
+        end
+    end))
+    bind(UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            if pDrag and not pMoved then win.Visible = not win.Visible end
+            pDrag = false
+        end
+    end))
+end
+
+showTab("ฟาร์ม")
 bind(UIS.InputBegan:Connect(function(i, gp)
     if gp then return end
     local ok, code = pcall(function() return Enum.KeyCode[Cfg.ToggleKey] end)
