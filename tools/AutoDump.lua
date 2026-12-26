@@ -633,8 +633,9 @@ local function attachHooks()
     local isCaller = (type(checkcaller) == "function") and checkcaller or function() return false end
     local getCaller = (type(getcallingscript) == "function") and getcallingscript or function() return nil end
 
+    local rawQueue = {}
     local function pushLog(entry)
-        if not capturing or #liveTraffic >= MAX_TRAFFIC_LOGS then return end
+        if not capturing or (#liveTraffic + #rawQueue) >= MAX_TRAFFIC_LOGS then return end
         local a1 = (entry.args and entry.args[1] ~= nil) and tostring(entry.args[1]) or ""
         local sig = tostring(entry.dir) .. "|" .. tostring(entry.fromExecutor) .. "|" .. tostring(entry.method) .. "|" .. tostring(entry.remote) .. "|" .. a1
         local c = (sigCounts[sig] or 0) + 1
@@ -644,65 +645,83 @@ local function attachHooks()
             return
         end
         entry.t = math.floor(os.clock() * 1000) / 1000
-        local cleanEntry = sanitizeForJson(entry, 0)
-        local okTest = pcall(HttpService.JSONEncode, HttpService, cleanEntry)
-        if not okTest then
-            local fallbackArgs = {}
-            if type(entry.args) == "table" then
-                for i, v in ipairs(entry.args) do
-                    fallbackArgs[i] = tostring(v)
-                end
-            end
-            cleanEntry = {
-                t = entry.t,
-                dir = tostring(entry.dir),
-                fromExecutor = entry.fromExecutor and true or false,
-                method = tostring(entry.method),
-                class = tostring(entry.class),
-                remote = tostring(entry.remote),
-                caller = entry.caller and tostring(entry.caller) or nil,
-                args = fallbackArgs,
-                __sanitizedArgs = true
-            }
-        end
-        table.insert(liveTraffic, cleanEntry)
+        table.insert(rawQueue, entry)
     end
 
-    -- Outbound: __namecall hook for FireServer / InvokeServer
+    -- Drain & validate queue asynchronously so __namecall never blocks or stalls game remotes
+    task.spawn(function()
+        while capturing do
+            if #rawQueue > 0 then
+                local batch = rawQueue
+                rawQueue = {}
+                for i = 1, #batch do
+                    local entry = batch[i]
+                    local cleanEntry = sanitizeForJson(entry, 0)
+                    local okTest = pcall(HttpService.JSONEncode, HttpService, cleanEntry)
+                    if not okTest then
+                        local fallbackArgs = {}
+                        if type(entry.args) == "table" then
+                            for j, v in ipairs(entry.args) do
+                                fallbackArgs[j] = tostring(v)
+                            end
+                        end
+                        cleanEntry = {
+                            t = entry.t,
+                            dir = tostring(entry.dir),
+                            fromExecutor = entry.fromExecutor and true or false,
+                            method = tostring(entry.method),
+                            class = tostring(entry.class),
+                            remote = tostring(entry.remote),
+                            caller = entry.caller and tostring(entry.caller) or nil,
+                            args = fallbackArgs,
+                            __sanitizedArgs = true
+                        }
+                    end
+                    table.insert(liveTraffic, cleanEntry)
+                    if i % 20 == 0 then task.wait() end
+                end
+            end
+            task.wait(0.25)
+        end
+    end)
+
+    -- Outbound: __namecall hook for FireServer / InvokeServer (wrapped in pcall so oldNamecall always runs)
     if hasNamecallHook then
         pcall(function()
             oldNamecall = hookmetamethod(game, "__namecall", wrapC(function(self, ...)
                 if capturing then
-                    local fromExec = isCaller()
-                    if CAPTURE_ALL or not fromExec then
-                        local method = getnamecallmethod()
-                        if method == "FireServer" or method == "InvokeServer" then
-                            if typeof(self) == "Instance"
-                                and (self:IsA("RemoteEvent") or self:IsA("UnreliableRemoteEvent") or self:IsA("RemoteFunction"))
-                            then
-                                local args = { ... }
-                                local serArgs = {}
-                                for idx = 1, math.min(#args, 12) do
-                                    serArgs[idx] = serializeValue(args[idx], 0)
+                    pcall(function(...)
+                        local fromExec = isCaller()
+                        if CAPTURE_ALL or not fromExec then
+                            local method = getnamecallmethod()
+                            if method == "FireServer" or method == "InvokeServer" then
+                                if typeof(self) == "Instance"
+                                    and (self:IsA("RemoteEvent") or self:IsA("UnreliableRemoteEvent") or self:IsA("RemoteFunction"))
+                                then
+                                    local args = { ... }
+                                    local serArgs = {}
+                                    for idx = 1, math.min(#args, 12) do
+                                        serArgs[idx] = serializeValue(args[idx], 0)
+                                    end
+                                    local okFn, fn = pcall(self.GetFullName, self)
+                                    local callerScript = nil
+                                    pcall(function()
+                                        local cs = getCaller()
+                                        if cs then callerScript = cs:GetFullName() end
+                                    end)
+                                    pushLog({
+                                        dir = "OUT",
+                                        fromExecutor = fromExec,
+                                        method = method,
+                                        class = self.ClassName,
+                                        remote = okFn and fn or self.Name,
+                                        caller = callerScript,
+                                        args = serArgs
+                                    })
                                 end
-                                local okFn, fn = pcall(self.GetFullName, self)
-                                local callerScript = nil
-                                pcall(function()
-                                    local cs = getCaller()
-                                    if cs then callerScript = cs:GetFullName() end
-                                end)
-                                pushLog({
-                                    dir = "OUT",
-                                    fromExecutor = fromExec,
-                                    method = method,
-                                    class = self.ClassName,
-                                    remote = okFn and fn or self.Name,
-                                    caller = callerScript,
-                                    args = serArgs
-                                })
                             end
                         end
-                    end
+                    end, ...)
                 end
                 return oldNamecall(self, ...)
             end))
