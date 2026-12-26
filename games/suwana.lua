@@ -25,6 +25,7 @@ local Cfg = {
     -- ออโต้ฟาร์ม (เปิดได้ทีละโหมด)
     Mine = false, Wood = false, Rice = false, Sweep = false,
     HuntMonk = false, HuntNaga = false,
+    Cultivate = false, CultInterval = 1.5,
     MoveMode = "WalkPath",
     AutoHorse = true, HorseMinDist = 55,
     Ores = {copper = true, iron = true, gold = true, diamond = true, emerald = true},
@@ -54,7 +55,7 @@ end
 pcall(function()
     if isfile and isfile(SAVE) then mergeInto(Cfg, HttpS:JSONDecode(readfile(SAVE))) end
 end)
-Cfg.Mine, Cfg.Wood, Cfg.Rice, Cfg.Sweep, Cfg.FishReplay, Cfg.HuntMonk, Cfg.HuntNaga = false, false, false, false, false, false, false
+Cfg.Mine, Cfg.Wood, Cfg.Rice, Cfg.Sweep, Cfg.FishReplay, Cfg.HuntMonk, Cfg.HuntNaga, Cfg.Cultivate = false, false, false, false, false, false, false, false
 local saveQ = false
 local function save()
     if saveQ then return end
@@ -66,7 +67,7 @@ local function save()
 end
 
 local Stat = {mined = 0, chopped = 0, planted = 0, harvested = 0, swept = 0, sold = 0, press = 0}
-local State = {status = "พร้อม", money = nil, bag = {}, mode = nil, bank = nil, lastRareEvent = "ยังไม่มีเหตุการณ์"}
+local State = {status = "พร้อม", money = nil, bag = {}, mode = nil, bank = nil, lastRareEvent = "ยังไม่มีเหตุการณ์", cultStatus = "พร้อม"}
 
 -- ==========================================
 -- Remotes (ชื่อจากดัม)
@@ -111,6 +112,9 @@ local function loadRemotes()
     R.HorseThrottle = rem("HorseRide", "ThrottleState")
     R.HorseJump     = rem("HorseRide", "JumpRequest")
     R.HorseDismount = rem("HorseRide", "DismountRequest")
+    R.CultReq       = rem("PhysicalCultivation", "Remotes", "Request")
+    R.CultEvt       = rem("PhysicalCultivation", "Remotes", "Event")
+    R.TomeState     = rem("TomeShared", "Remotes", "GetState") or rem("TomeShared", "GetState")
 end
 loadRemotes()
 
@@ -979,11 +983,64 @@ hookRareAlert(R.GarudaEvt, "บอสครุฑ")
 hookRareAlert(R.PretaEvt, "บอสเปรต")
 hookRareAlert(R.TigerEvt, "บอสเสือสมิง")
 
+-- ระบบฝึกวิชา / ฟาร์มวิชา (PhysicalCultivation + TomeShared)
+if R.CultEvt and R.CultEvt:IsA("RemoteEvent") then
+    bind(R.CultEvt.OnClientEvent:Connect(function(a)
+        State.cultStatus = tostring(a or "อัปเดต")
+    end))
+end
+
+local function clickCultButtonInGui()
+    local pg = lp:FindFirstChild("PlayerGui")
+    if not pg or type(firesignal) ~= "function" then return false end
+    for _, inst in ipairs(pg:GetDescendants()) do
+        if inst:IsA("GuiButton") and inst.Visible then
+            local nl = tostring(inst.Name or ""):lower()
+            local txt = (inst:IsA("TextButton") and tostring(inst.Text or "")) or ""
+            local tx = txt:lower()
+            if nl:find("cult") or nl:find("medit") or tx:find("ฝึก") or tx:find("สมาธิ") or tx:find("วิชา") then
+                pcall(firesignal, inst.Activated)
+                pcall(firesignal, inst.MouseButton1Click)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function triggerCultivateStep()
+    dismountHorse()
+    local fired = false
+    if R.CultReq then
+        if R.CultReq:IsA("RemoteFunction") then
+            local ok, res = pcall(function() return R.CultReq:InvokeServer("Train") end)
+            if ok then
+                State.cultStatus = tostring(res or "ส่งคำขอแล้ว")
+                fired = true
+            end
+        elseif R.CultReq:IsA("RemoteEvent") then
+            pcall(function() R.CultReq:FireServer("Train") end)
+            fired = true
+        end
+    end
+    if clickCultButtonInGui() then fired = true end
+    return fired
+end
+
+local function cultivateOnce()
+    setStatus("กำลังฝึกวิชา...")
+    local ok = triggerCultivateStep()
+    if not ok then
+        setStatus("ไม่พบปุ่ม/Remote ฝึกวิชา (ลองเปิดเมนูฝึกวิชาก่อน)")
+    end
+    task.wait(Cfg.CultInterval or 1.5)
+end
+
 -- ==========================================
 -- ตัวรันโหมด
 -- ==========================================
-local ModeFns = {Mine = mineOnce, Wood = woodOnce, Rice = riceOnce, Sweep = sweepOnce, HuntMonk = monkOnce, HuntNaga = nagaOnce}
-local ModeNames = {"Mine", "Wood", "Rice", "Sweep", "HuntMonk", "HuntNaga"}
+local ModeFns = {Mine = mineOnce, Wood = woodOnce, Rice = riceOnce, Sweep = sweepOnce, HuntMonk = monkOnce, HuntNaga = nagaOnce, Cultivate = cultivateOnce}
+local ModeNames = {"Mine", "Wood", "Rice", "Sweep", "HuntMonk", "HuntNaga", "Cultivate"}
 local painters = {}
 local function setMode(name, on)
     for _, m in ipairs(ModeNames) do
@@ -1350,7 +1407,7 @@ _G.__THAWORN_SUWANA_STOP = function()
     pcall(function() RS:UnbindFromRenderStep("ThawornSuwanaFOV") end)
     pcall(function() RS:UnbindFromRenderStep("ThawornSuwanaFishZone") end)
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-    Cfg.Mine, Cfg.Wood, Cfg.Rice, Cfg.Sweep, Cfg.FishReplay, Cfg.HuntMonk, Cfg.HuntNaga = false, false, false, false, false, false, false
+    Cfg.Mine, Cfg.Wood, Cfg.Rice, Cfg.Sweep, Cfg.FishReplay, Cfg.HuntMonk, Cfg.HuntNaga, Cfg.Cultivate = false, false, false, false, false, false, false, false
     Fish.recording = false
     Cfg.FishBigZone = false
     pcall(function() if workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView = origFOV end end)
@@ -1600,6 +1657,36 @@ ricetab.toggle("เกี่ยวข้าว", Cfg, "RiceHarvest")
 ricetab.toggle("ซื้อเมล็ดเองเมื่อหมด", Cfg, "RiceBuySeeds", nil, "ไปที่ยุ้งฉางแล้วซื้อ rice_seed")
 ricetab.slider("จำนวนเมล็ดต่อครั้ง", "SeedBuy", 5, 100, 5)
 ricetab.label(function() return string.format("ในย่าม: เมล็ด %d · ข้าวเปลือก %d · ข้าวสาร %d", State.bag.rice_seed or 0, State.bag.rice_paddy or 0, State.bag.rice_milled or 0) end)
+
+-- ----- แท็บ: ฝึกวิชา -----
+local cultTab = newTab("ฝึกวิชา")
+cultTab.section("ฟาร์มวิชา / ฝึกกายอัตโนมัติ")
+modeToggle(cultTab, "Auto ฝึกวิชา (PhysicalCultivation)", "Cultivate", "ลงม้าอัตโนมัติแล้วฝึกกาย/นั่งสมาธิต่อเนื่อง")
+cultTab.slider("ความถี่ฝึกวิชา (วิ)", "CultInterval", 0.5, 5, 0.25, function(v) return v .. " วิ" end)
+cultTab.label(function()
+    local c = char()
+    if not c then return "สถานะร่างกาย: รอตัวละคร..." end
+    return string.format(
+        "HP สูงสุด: %s · ดาเมจ: %.2fx · ความเร็ว: %.2fx · สตามินา: %.2fx",
+        tostring(c:GetAttribute("BodyMaxHealth") or "?"),
+        tonumber(c:GetAttribute("BodyDamageMult")) or 1,
+        tonumber(c:GetAttribute("CultSpeedMult")) or 1,
+        tonumber(c:GetAttribute("CultStaminaMult")) or 1
+    )
+end)
+cultTab.label(function() return "สถานะฝึกวิชา: " .. tostring(State.cultStatus) end)
+cultTab.button("กดฝึกวิชา / นั่งสมาธิ 1 ครั้ง", function()
+    local ok = triggerCultivateStep()
+    notify(ok and "ส่งคำสั่งฝึกวิชาแล้ว" or "ไม่พบปุ่ม/Remote ฝึกวิชา")
+end)
+cultTab.button("เช็คสถานะคัมภีร์ (TomeShared)", function()
+    if R.TomeState and R.TomeState:IsA("RemoteFunction") then
+        local ok, res = pcall(function() return R.TomeState:InvokeServer() end)
+        notify("TomeShared: " .. (ok and tostring(res) or "ผิดพลาด"))
+    else
+        notify("ไม่พบ TomeShared.GetState")
+    end
+end)
 
 -- ----- แท็บ: ล่าของหายาก / บอส -----
 local rareTab = newTab("ล่าของหายาก")
