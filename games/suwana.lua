@@ -425,18 +425,16 @@ local function trySummonHorse(mySeq)
 
     if not alive or Move.cancel or mySeq ~= Move.seq then return false end
 
-    -- 2. เรียกม้าผ่าน Remote จริงของ SUWANA (HorseMarket.Request("Toggle")) ก่อน แล้ว fallback กด H / ปุ่ม UI
-    setStatus("กำลังเรียกม้า (HorseMarket)...")
+    -- 2. เรียกม้าครั้งเดียว (ห้ามยิง Remote + กด H ซ้ำกัน เพราะ Toggle จะเรียกแล้วเก็บม้าทันที!)
     if R.HorseMarketReq and R.HorseMarketReq:IsA("RemoteFunction") then
+        setStatus("กำลังเรียกม้า (HorseMarket)...")
         pcall(function() R.HorseMarketReq:InvokeServer("Toggle") end)
-    end
-    local t0 = tick()
-    while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t0) < 2.2 do
-        horse = findNearbyHorse(120)
-        task.wait(0.12)
-    end
-
-    if not horse and not isSeated() and not Move.cancel and mySeq == Move.seq then
+        local t0 = tick()
+        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t0) < 3.0 do
+            horse = findNearbyHorse(120)
+            task.wait(0.15)
+        end
+    else
         setStatus("กำลังกด H เรียกม้า...")
         if VIM then
             pcall(function()
@@ -446,18 +444,17 @@ local function trySummonHorse(mySeq)
             end)
         end
         local tH = tick()
-        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - tH) < 1.8 do
+        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - tH) < 2.2 do
             horse = findNearbyHorse(120)
-            task.wait(0.12)
+            task.wait(0.15)
         end
-    end
-
-    if not horse and not isSeated() and not Move.cancel and mySeq == Move.seq then
-        clickHorseButtonInGui()
-        local t1 = tick()
-        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t1) < 1.8 do
-            horse = findNearbyHorse(120)
-            task.wait(0.12)
+        if not horse and not isSeated() and not Move.cancel and mySeq == Move.seq then
+            clickHorseButtonInGui()
+            local t1 = tick()
+            while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t1) < 2.0 do
+                horse = findNearbyHorse(120)
+                task.wait(0.15)
+            end
         end
     end
 
