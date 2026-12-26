@@ -623,7 +623,19 @@ local function holdAt(pos, lookAtPos)
     local look = Vector3.new(lookAtPos.X, pos.Y, lookAtPos.Z)
     Move.hold = (look - pos).Magnitude > 0.1 and CFrame.lookAt(pos, look) or CFrame.new(pos)
 end
-local function release() Move.hold = nil; Move.target = nil; Move.cancel = true; stopHorseMotion() end
+local function release()
+    Move.hold = nil
+    Move.target = nil
+    Move.cancel = true
+    stopHorseMotion()
+    local r, h = hrp(), hum()
+    if h and r then
+        pcall(function()
+            h:MoveTo(r.Position)
+            h:Move(Vector3.zero, false)
+        end)
+    end
+end
 
 local function pivotPos(o)
     if not o then return nil end
