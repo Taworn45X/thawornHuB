@@ -56,6 +56,10 @@ end
 
 notify("AutoDump v2.5", "⏳ กำลังเช็คการเชื่อมต่อ Bridge...")
 
+local CUSTOM_BASE = (type(_G.AUTODUMP_URL) == "string" and _G.AUTODUMP_URL ~= "")
+    and _G.AUTODUMP_URL:gsub("/+$", "")
+    or nil
+
 local candidateHosts = {
     "127.0.0.1",
     "192.168.10.79",
@@ -63,9 +67,22 @@ local candidateHosts = {
     "100.108.155.36",
     "192.168.10.155"
 }
-local activeHost = nil
+local activeBase = nil
 
 local function findActiveHost(timeoutSec)
+    if CUSTOM_BASE then
+        local ok, res = pcall(httpRequest, {
+            Url = CUSTOM_BASE .. "/health",
+            Method = "GET"
+        })
+        if ok and res and res.StatusCode == 200 then
+            activeBase = CUSTOM_BASE
+            return CUSTOM_BASE, nil
+        end
+        local err = not ok and tostring(res) or ("HTTP " .. tostring(res and res.StatusCode or "?"))
+        return nil, err
+    end
+
     timeoutSec = timeoutSec or 4
     local done = 0
     local total = #candidateHosts
@@ -74,13 +91,14 @@ local function findActiveHost(timeoutSec)
 
     for _, host in ipairs(candidateHosts) do
         task.spawn(function()
+            local base = string.format("http://%s:34872", host)
             local ok, res = pcall(httpRequest, {
-                Url = string.format("http://%s:34872/health", host),
+                Url = base .. "/health",
                 Method = "GET"
             })
             if not winner then
                 if ok and res and res.StatusCode == 200 then
-                    winner = host
+                    winner = base
                 elseif not ok then
                     lastErr = tostring(res)
                 elseif res then
@@ -97,7 +115,7 @@ local function findActiveHost(timeoutSec)
     end
 
     if winner then
-        activeHost = winner
+        activeBase = winner
         return winner, nil
     end
     return nil, lastErr
@@ -494,7 +512,7 @@ local function sendDump(silent)
         return false
     end
 
-    if not activeHost then
+    if not activeBase then
         local found, err = findActiveHost()
         if not found then
             if not silent then
@@ -505,7 +523,7 @@ local function sendDump(silent)
     end
 
     local ok, res = pcall(httpRequest, {
-        Url = string.format("http://%s:34872/api/dump", activeHost),
+        Url = activeBase .. "/api/dump",
         Method = "POST",
         Headers = { ["Content-Type"] = "application/json" },
         Body = jsonBody
@@ -514,7 +532,7 @@ local function sendDump(silent)
         if not silent then
             local summary = string.format(
                 "✅ ส่งเข้า AI แล้ว! (%s)\nRemotes:%d | Prompts:%d | Scripts:%d | Traffic:%d",
-                activeHost, #remotesList, #interactables, #clientScripts, #liveTraffic
+                activeBase, #remotesList, #interactables, #clientScripts, #liveTraffic
             )
             notify("AutoDump v2.5 Success", summary, 8)
         end
@@ -525,7 +543,7 @@ local function sendDump(silent)
     if not silent then
         notify("AutoDump Failed", "❌ ส่ง dump ไม่สำเร็จ (" .. errMsg:sub(1, 80) .. ")", 8)
     end
-    activeHost = nil
+    activeBase = nil
     return false
 end
 
