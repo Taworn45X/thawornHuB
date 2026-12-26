@@ -113,6 +113,7 @@ local function loadRemotes()
     R.HorseThrottle = rem("HorseRide", "ThrottleState")
     R.HorseJump     = rem("HorseRide", "JumpRequest")
     R.HorseDismount = rem("HorseRide", "DismountRequest")
+    R.HorseMarketReq = rem("HorseMarket", "Request")
     R.CultReq       = rem("PhysicalCultivation", "Remotes", "Request")
     R.CultEvt       = rem("PhysicalCultivation", "Remotes", "Event")
     R.TomeState     = rem("TomeShared", "Remotes", "GetState") or rem("TomeShared", "GetState")
@@ -412,19 +413,31 @@ local function trySummonHorse(mySeq)
 
     if not alive or Move.cancel or mySeq ~= Move.seq then return false end
 
-    -- 2. กด H เรียกม้า (หรือกดปุ่มเรียกม้าใน PlayerGui บน MuMu)
-    setStatus("กำลังกด H เรียกม้า...")
-    if VIM then
-        pcall(function()
-            VIM:SendKeyEvent(true, Enum.KeyCode.H, false, game)
-            task.wait(0.08)
-            VIM:SendKeyEvent(false, Enum.KeyCode.H, false, game)
-        end)
+    -- 2. เรียกม้าผ่าน Remote จริงของ SUWANA (HorseMarket.Request("Toggle")) ก่อน แล้ว fallback กด H / ปุ่ม UI
+    setStatus("กำลังเรียกม้า (HorseMarket)...")
+    if R.HorseMarketReq and R.HorseMarketReq:IsA("RemoteFunction") then
+        pcall(function() R.HorseMarketReq:InvokeServer("Toggle") end)
     end
     local t0 = tick()
-    while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t0) < 1.2 do
+    while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t0) < 1.5 do
         horse = findNearbyHorse(65)
         task.wait(0.12)
+    end
+
+    if not horse and not isSeated() and not Move.cancel and mySeq == Move.seq then
+        setStatus("กำลังกด H เรียกม้า...")
+        if VIM then
+            pcall(function()
+                VIM:SendKeyEvent(true, Enum.KeyCode.H, false, game)
+                task.wait(0.08)
+                VIM:SendKeyEvent(false, Enum.KeyCode.H, false, game)
+            end)
+        end
+        local tH = tick()
+        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - tH) < 1.2 do
+            horse = findNearbyHorse(65)
+            task.wait(0.12)
+        end
     end
 
     if not horse and not isSeated() and not Move.cancel and mySeq == Move.seq then
@@ -1205,43 +1218,25 @@ end
 
 local MONK_KW = {"wanderingmonk", "พระธุดง"}
 local NAGA_KW = {"sacredscripture", "phayanak", "nagaboss", "เศษพญานาค", "เศษนาคราช", "คัมภีร์ศักดิ์สิทธิ์"}
+local rareSkipUntil = setmetatable({}, {__mode = "k"})
 
-local function monkOnce()
-    setStatus("กำลังค้นหาพระธุดงค์...")
-    local t = findRareTarget(MONK_KW)
+local function runRareHunt(modeKey, keywords, label)
+    setStatus("กำลังค้นหา" .. label .. "...")
+    local t = findRareTarget(keywords)
     if not t then
-        setStatus("ยังไม่พบพระธุดงค์ในระยะโหลด (ไม่เดินมั่ว)")
+        setStatus("ยังไม่พบ" .. label .. "ในระยะโหลด (ไม่เดินมั่ว)")
         task.wait(2.5)
+        return
+    end
+    local key = t.prompt or t.model or t.click
+    if key and rareSkipUntil[key] and tick() < rareSkipUntil[key] then
+        setStatus("ข้าม" .. label .. "ที่ไปไม่ถึงชั่วคราว (กันเดินวน)")
+        task.wait(2)
         return
     end
     setStatus(string.format("พบ %s (%.0f หน่วย) -> %s", t.name, t.dist, tostring(t.fullName or "")))
     local ok = goTo(t.pos, 4.5, 90, true)
-    if not Cfg.HuntMonk or Move.cancel then release(); return end
-    dismountHorse()
-    if ok then
-        local pr = t.prompt or (t.model and t.model:FindFirstChildWhichIsA("ProximityPrompt", true))
-        local cl = t.click or (t.model and t.model:FindFirstChildWhichIsA("ClickDetector", true))
-        if pr then
-            triggerPrompt(pr)
-        elseif cl and type(fireclickdetector) == "function" then
-            pcall(fireclickdetector, cl)
-        end
-        setStatus("พบและกดคุยกับ " .. t.name .. " แล้ว")
-        task.wait(2)
-    end
-end
-
-local function nagaOnce()
-    setStatus("กำลังค้นหาเศษพญานาค / คัมภีร์...")
-    local t = findRareTarget(NAGA_KW)
-    if not t then
-        setStatus("ยังไม่พบเศษพญานาค / คัมภีร์ในระยะโหลด (ไม่เดินมั่ว)")
-        task.wait(2.5)
-        return
-    end
-    setStatus(string.format("พบ %s (%.0f หน่วย) -> %s", t.name, t.dist, tostring(t.fullName or "")))
-    local ok = goTo(t.pos, 4.0, 90, true)
-    if not Cfg.HuntNaga or Move.cancel then release(); return end
+    if not Cfg[modeKey] or Move.cancel then release(); return end
     dismountHorse()
     if ok then
         local pr = t.prompt or (t.model and t.model:FindFirstChildWhichIsA("ProximityPrompt", true))
@@ -1253,7 +1248,20 @@ local function nagaOnce()
         end
         setStatus("พบและโต้ตอบกับ " .. t.name .. " แล้ว")
         task.wait(2)
+    else
+        if key then rareSkipUntil[key] = tick() + 15 end
+        setStatus("ไปไม่ถึง " .. t.name .. " — พัก 15 วิ (กันเดินวน)")
+        release()
+        task.wait(2)
     end
+end
+
+local function monkOnce()
+    runRareHunt("HuntMonk", MONK_KW, "พระธุดงค์")
+end
+
+local function nagaOnce()
+    runRareHunt("HuntNaga", NAGA_KW, "เศษพญานาค / คัมภีร์")
 end
 
 -- Event Listeners: Auto Dodge Lightning, Bank State, Boss/Rare Alerts
