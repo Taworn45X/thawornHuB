@@ -194,6 +194,18 @@ local function setHorseThrottle(on)
 end
 
 local lastHorseFailT = 0
+local sprintHeld = false
+
+local function setSprint(on)
+    on = on and true or false
+    if sprintHeld == on then return end
+    sprintHeld = on
+    if VIM then
+        pcall(function()
+            VIM:SendKeyEvent(on, Enum.KeyCode.LeftShift, false, game)
+        end)
+    end
+end
 
 local function stopHorseMotion()
     local h = hum()
@@ -406,7 +418,7 @@ local function trySummonHorse(mySeq)
     if (tick() - lastHorseFailT) < 20 then return false end
 
     -- 1. ถ้ามีม้าอยู่ใกล้ๆ แล้ว เดินไปขึ้นเลยไม่ต้องเรียกซ้ำ
-    local horse = findNearbyHorse(55)
+    local horse = findNearbyHorse(90)
     if horse then
         if mountHorseObj(horse, mySeq) then return true end
     end
@@ -419,8 +431,8 @@ local function trySummonHorse(mySeq)
         pcall(function() R.HorseMarketReq:InvokeServer("Toggle") end)
     end
     local t0 = tick()
-    while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t0) < 1.5 do
-        horse = findNearbyHorse(65)
+    while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t0) < 2.2 do
+        horse = findNearbyHorse(120)
         task.wait(0.12)
     end
 
@@ -434,8 +446,8 @@ local function trySummonHorse(mySeq)
             end)
         end
         local tH = tick()
-        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - tH) < 1.2 do
-            horse = findNearbyHorse(65)
+        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - tH) < 1.8 do
+            horse = findNearbyHorse(120)
             task.wait(0.12)
         end
     end
@@ -443,8 +455,8 @@ local function trySummonHorse(mySeq)
     if not horse and not isSeated() and not Move.cancel and mySeq == Move.seq then
         clickHorseButtonInGui()
         local t1 = tick()
-        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t1) < 1.5 do
-            horse = findNearbyHorse(65)
+        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t1) < 1.8 do
+            horse = findNearbyHorse(120)
             task.wait(0.12)
         end
     end
@@ -532,10 +544,12 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
         end
 
         if isSeated() then
+            setSprint(false)
             setHorseThrottle(true)
             setStatus(string.format("กำลังขี่ม้าไปเป้าหมาย (อีก %.0f หน่วย)", dTotal))
         else
-            setStatus(string.format("กำลังเดินไปเป้าหมาย (อีก %.0f หน่วย)", dTotal))
+            setSprint(dTotal > 20)
+            setStatus(string.format("กำลังวิ่งไปเป้าหมาย (อีก %.0f หน่วย)", dTotal))
         end
 
         -- แบ่งเส้นทางทีละไม่เกิน 120 studs กัน PathfindingService ล้มเหลวในระยะไกล
@@ -714,6 +728,7 @@ local function release()
     Move.hold = nil
     Move.target = nil
     Move.cancel = true
+    setSprint(false)
     stopHorseMotion()
     local r, h = hrp(), hum()
     if h and r then
@@ -1383,6 +1398,7 @@ local function setMode(name, on)
         if Cfg[m] ~= want then Cfg[m] = want; if painters[m] then painters[m]() end end
     end
     State.mode = on and name or nil
+    if on then lastHorseFailT = 0 end
     release()
     if not on then setStatus("หยุดแล้ว") end
     save()
