@@ -312,17 +312,21 @@ local function findNearbyHorse(maxDist)
         local nl = tostring(inst.Name or ""):lower()
         if inst:IsA("Model") and (nl:find("horse") or nl:find("ม้า")) then
             local pos = pivotPos(inst)
-            if pos then
+            -- กรองม้าที่ถูกเก็บใต้ดิน (จาก live dump พบ Y = -187 / -216) และกรองม้าของคนอื่น ("ซ้อนท้าย")
+            if pos and math.abs(pos.Y - r.Position.Y) <= 22 then
                 local d = flatDist(r.Position, pos)
                 if d <= maxDist then
                     local prompt = inst:FindFirstChild("RidePrompt", true)
                         or inst:FindFirstChildWhichIsA("ProximityPrompt", true)
                     local seat = inst:FindFirstChildWhichIsA("VehicleSeat", true)
                         or inst:FindFirstChildWhichIsA("Seat", true)
-                    if prompt or seat then
+                    local actTxt = (prompt and tostring(prompt.ActionText or "")) or ""
+                    local isPassengerOnly = actTxt:find("ซ้อนท้าย") ~= nil
+                    if (prompt or seat) and not isPassengerOnly then
                         local isMine = tostring(inst.Name):find(uid, 1, true) ~= nil
                             or inst:GetAttribute("Owner") == lp.UserId
                             or inst:GetAttribute("OwnerUserId") == lp.UserId
+                            or actTxt:find("ขี่ม้า") ~= nil
                         if isMine and d < dOwn then
                             dOwn = d
                             bestOwn = {model = inst, pos = pos, prompt = prompt, seat = seat, dist = d}
@@ -449,6 +453,8 @@ end
 local MINE_ENTRANCE_POS = Vector3.new(-963.00, 31.00, -871.00) -- Workspace.MiningCaveEntrance
 local MINE_CORE_POS     = Vector3.new(-1080.00, -3.00, -950.00) -- Workspace.OreSpawnPoints
 local SELL_NPC_POS      = Vector3.new(-133.22, 16.96, 902.09)   -- Workspace.คนรับขายของ
+local BROOM_POS         = Vector3.new(-130.97, 26.48, -316.12)  -- Workspace.WatThai_2470.20_ที่วางไม้กวาด
+local TEMPLE_SWEEP_POS  = Vector3.new(-180.00, 25.00, -330.00)  -- Workspace.TempleTrashPiles
 
 local function findOpenEscapeDir(origin)
     local p = RaycastParams.new()
@@ -584,7 +590,10 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
                 end
 
                 local wp = wps[idx]
-                if wp.Action == Enum.PathWaypointAction.Jump then
+                local st = h:GetState()
+                local inWater = (st == Enum.HumanoidStateType.Swimming)
+                local climbing = (wp.Position.Y - r.Position.Y) > 1.8
+                if wp.Action == Enum.PathWaypointAction.Jump or inWater or climbing then
                     if isSeated() and R.HorseJump then
                         pcall(function() R.HorseJump:FireServer() end)
                     else
@@ -603,6 +612,14 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
                     end
                     if flatDist(r.Position, wp.Position) <= 3.5 then
                         break
+                    end
+                    -- ช่วยกระโดดขึ้นจากน้ำ/เนินเขาอัตโนมัติระหว่างเดิน
+                    if h:GetState() == Enum.HumanoidStateType.Swimming then
+                        if isSeated() and R.HorseJump then
+                            pcall(function() R.HorseJump:FireServer() end)
+                        else
+                            h.Jump = true
+                        end
                     end
                     if isSeated() then steerHorseToward(wp.Position) end
                     if (tick() - lastCheckT) >= 1.2 then
@@ -1081,7 +1098,19 @@ local function sweepOnce()
             end
         end
     end
-    if not best then setStatus("ไม่มีจุดกวาด"); release(); task.wait(2); return end
+    if not best then
+        local rNow = hrp()
+        if rNow and flatDist(rNow.Position, TEMPLE_SWEEP_POS) > 45 then
+            setStatus("ยังไม่เจอกองขยะ — กำลังไปลานวัด...")
+            if not goTo(TEMPLE_SWEEP_POS, 12, 120, true) or not Cfg.Sweep or Move.cancel then release(); return end
+            task.wait(0.5)
+            return
+        end
+        setStatus("ไม่มีจุดกวาด — รอขยะเกิดใหม่")
+        release()
+        task.wait(2)
+        return
+    end
     local part = best.Parent
     local pos = part:IsA("Attachment") and part.WorldPosition or pivotPos(part)
     setStatus("ไปกวาดลาน")
@@ -1582,11 +1611,11 @@ local POIS = {
     {"ร้านขายอาวุธ", {"SiameseWeaponsShop_1800", "คนขายอาวุธ"}, Vector3.new(-23.59, 20.46, 927.28)},
     {"คนดูแลช้าง", {"ElephantShop", "คนรับจ้างดูแลช้าง"}, Vector3.new(-820.90, 17.00, 620.40)},
     {"ร้านขายของชำ", {"ThaiGroceryShop_1800", "พ่อค้าร้านชำ"}},
-    {"ร้านเบ็ดตกปลา", {"FishingShop", "เจ้าของร้านประมง"}},
+    {"ร้านเบ็ดตกปลา", {"FishingShop", "เจ้าของร้านประมง"}, Vector3.new(-220.01, 6.10, 195.39)},
     {"ยุ้งฉาง", {"RiceFarm_1800", "Stations", "Station_granary"}},
     {"ไร่อ้อย", {"SugarcaneField_1800"}},
     {"ท่าตกปลา", {"FishingPier"}},
-    {"ลานวัด (ที่วางไม้กวาด)", {"WatThai_2470", "20_ที่วางไม้กวาด"}},
+    {"ลานวัด (ที่วางไม้กวาด)", {"WatThai_2470", "20_ที่วางไม้กวาด"}, BROOM_POS},
     {"นาข้าว", {"RiceFarm_1800", "Plots"}},
     {"หลุมศพโบราณ", {"ThaiCemetery", "DigGraves"}},
     {"นายบุญมา (ส่งของ)", {"ThaiDeliveryJob", "นายบุญมา"}, Vector3.new(-161.00, 16.93, -90.00)},
