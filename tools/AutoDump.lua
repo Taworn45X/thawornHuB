@@ -4,9 +4,16 @@
 --  Tier A: Remotes (fullName + UnreliableRemoteEvent), Interactables, Attributes/Tags,
 --          Player Snapshot, Client Scripts Index & Safe Config Previews
 --  Tier B: Targeted Mobile-Safe Decompile (capped count & length)
---  Tier C: Optional Burst Remote Capture (Outbound __namecall + Inbound OnClientEvent)
---          Set _G.AUTODUMP_BURST_SECONDS = 10 before running to capture live traffic
+--  Tier C: Optional Burst / Continuous Remote Capture (Outbound __namecall + Inbound OnClientEvent)
+--          _G.AUTODUMP_BURST_SECONDS = 10   -> 10s burst capture then send
+--          _G.AUTODUMP_CONTINUOUS = true    -> stream continuously until _G.AUTODUMP_STOP()
+--          _G.AUTODUMP_CAPTURE_ALL = true   -> also capture Outbound calls from executor scripts
+--          _G.AUTODUMP_FLUSH_INTERVAL = 5   -> seconds between background syncs in continuous mode
 -- ==============================================================================
+
+if type(_G.AUTODUMP_STOP) == "function" then
+    pcall(_G.AUTODUMP_STOP)
+end
 
 local HttpService       = game:GetService("HttpService")
 local StarterGui        = game:GetService("StarterGui")
@@ -20,8 +27,11 @@ local httpRequest = (syn and syn.request) or (http and http.request) or http_req
 
 -- Config knobs (override via _G before running)
 local BURST_SECONDS    = tonumber(_G.AUTODUMP_BURST_SECONDS) or 0
+local CONTINUOUS       = (_G.AUTODUMP_CONTINUOUS == true) or (BURST_SECONDS < 0)
+local CAPTURE_ALL      = (_G.AUTODUMP_CAPTURE_ALL == true)
+local FLUSH_INTERVAL   = tonumber(_G.AUTODUMP_FLUSH_INTERVAL) or 5
 local ENABLE_DECOMPILE = (_G.AUTODUMP_DECOMPILE ~= false)
-local MAX_TRAFFIC_LOGS = 120
+local MAX_TRAFFIC_LOGS = tonumber(_G.AUTODUMP_MAX_LOGS) or 500
 local MAX_INTERACT     = 150
 local MAX_CONFIGS      = 20
 local MAX_DECOMPILE    = 8
@@ -402,14 +412,75 @@ local rootStages = (workspace:FindFirstChild("Game") and workspace.Game:FindFirs
     or workspace
 
 -- ==============================================================================
--- 9. Tier C: Optional Burst Remote Traffic Capture (Outbound + Inbound)
---    Inspired by Cobalt & SimpleSpy v3 dual-direction architecture
+-- 9. LiveBridge Sender (caches activeHost for fast continuous flushes)
 -- ==============================================================================
 local liveTraffic = {}
-if BURST_SECONDS > 0 then
-    local capturing = true
-    local inboundConns = {}
-    local oldNamecall = nil
+local dumpPayload = {
+    schemaVersion = "2.5-sharp",
+    timestamp = os.time(),
+    placeId = game.PlaceId,
+    gameId = game.GameId,
+    playerName = plr and plr.Name or "Unknown",
+    playerSnapshot = playerSnapshot,
+    eventGuis = eventGuis,
+    remotes = remotesList,
+    interactables = interactables,
+    clientScripts = clientScripts,
+    configPreviews = configPreviews,
+    decompiledScripts = decompiledScripts,
+    liveTraffic = liveTraffic,
+    eventWorld = eventWorld,
+    stages = serialize(rootStages, 1, 4)
+}
+
+local candidateHosts = {
+    "192.168.10.79",
+    "10.0.2.2",
+    "127.0.0.1",
+    "100.108.155.36",
+    "192.168.10.155"
+}
+local activeHost = nil
+
+local function sendDump(silent)
+    dumpPayload.timestamp = os.time()
+    local jsonBody = HttpService:JSONEncode(dumpPayload)
+    local hosts = activeHost and { activeHost } or candidateHosts
+    for _, host in ipairs(hosts) do
+        local ok, res = pcall(httpRequest, {
+            Url = string.format("http://%s:34872/api/dump", host),
+            Method = "POST",
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = jsonBody
+        })
+        if ok and res and res.StatusCode == 200 then
+            activeHost = host
+            if not silent then
+                local summary = string.format(
+                    "✅ ส่งเข้า AI แล้ว! (%s)\nRemotes:%d | Prompts:%d | Scripts:%d | Traffic:%d",
+                    host, #remotesList, #interactables, #decompiledScripts, #liveTraffic
+                )
+                notify("AutoDump v2.5 Success", summary, 8)
+            end
+            return true
+        end
+    end
+    if not silent then
+        notify("AutoDump Failed", "❌ ไม่สามารถส่งข้อมูลหา AI ได้ (เช็ค Wi-Fi หรือ server.py)")
+    end
+    return false
+end
+
+-- ==============================================================================
+-- 10. Tier C: Burst / Continuous Remote Traffic Capture (Outbound + Inbound)
+--     Inspired by Cobalt & SimpleSpy v3 dual-direction architecture
+-- ==============================================================================
+local capturing = false
+local inboundConns = {}
+local oldNamecall = nil
+
+local function attachHooks()
+    capturing = true
     local hasNamecallHook = (type(hookmetamethod) == "function" and type(getnamecallmethod) == "function")
     local wrapC = (type(newcclosure) == "function") and newcclosure or function(f) return f end
     local isCaller = (type(checkcaller) == "function") and checkcaller or function() return false end
@@ -425,31 +496,35 @@ if BURST_SECONDS > 0 then
     if hasNamecallHook then
         pcall(function()
             oldNamecall = hookmetamethod(game, "__namecall", wrapC(function(self, ...)
-                if capturing and not isCaller() then
-                    local method = getnamecallmethod()
-                    if method == "FireServer" or method == "InvokeServer" then
-                        if typeof(self) == "Instance"
-                            and (self:IsA("RemoteEvent") or self:IsA("UnreliableRemoteEvent") or self:IsA("RemoteFunction"))
-                        then
-                            local args = { ... }
-                            local serArgs = {}
-                            for idx = 1, math.min(#args, 12) do
-                                serArgs[idx] = serializeValue(args[idx], 0)
+                if capturing then
+                    local fromExec = isCaller()
+                    if CAPTURE_ALL or not fromExec then
+                        local method = getnamecallmethod()
+                        if method == "FireServer" or method == "InvokeServer" then
+                            if typeof(self) == "Instance"
+                                and (self:IsA("RemoteEvent") or self:IsA("UnreliableRemoteEvent") or self:IsA("RemoteFunction"))
+                            then
+                                local args = { ... }
+                                local serArgs = {}
+                                for idx = 1, math.min(#args, 12) do
+                                    serArgs[idx] = serializeValue(args[idx], 0)
+                                end
+                                local okFn, fn = pcall(self.GetFullName, self)
+                                local callerScript = nil
+                                pcall(function()
+                                    local cs = getCaller()
+                                    if cs then callerScript = cs:GetFullName() end
+                                end)
+                                pushLog({
+                                    dir = "OUT",
+                                    fromExecutor = fromExec,
+                                    method = method,
+                                    class = self.ClassName,
+                                    remote = okFn and fn or self.Name,
+                                    caller = callerScript,
+                                    args = serArgs
+                                })
                             end
-                            local okFn, fn = pcall(self.GetFullName, self)
-                            local callerScript = nil
-                            pcall(function()
-                                local cs = getCaller()
-                                if cs then callerScript = cs:GetFullName() end
-                            end)
-                            pushLog({
-                                dir = "OUT",
-                                method = method,
-                                class = self.ClassName,
-                                remote = okFn and fn or self.Name,
-                                caller = callerScript,
-                                args = serArgs
-                            })
                         end
                     end
                 end
@@ -480,70 +555,57 @@ if BURST_SECONDS > 0 then
             table.insert(inboundConns, conn)
         end)
     end
+end
 
-    notify("AutoDump Burst", string.format("🎯 กำลังดักจับ Remote สด %.0f วิ — ลองกดขุด/ขาย/ตกปลา...", BURST_SECONDS), BURST_SECONDS)
-    task.wait(BURST_SECONDS)
+local function detachHooks()
     capturing = false
-
-    -- Clean up inbound listeners & restore __namecall
     for _, c in ipairs(inboundConns) do
         pcall(function() c:Disconnect() end)
     end
+    table.clear(inboundConns)
     if oldNamecall and type(hookmetamethod) == "function" then
         pcall(function() hookmetamethod(game, "__namecall", oldNamecall) end)
+        oldNamecall = nil
     end
 end
 
--- ==============================================================================
--- 10. Send Payload to LiveBridge HTTP Relay
--- ==============================================================================
-local dumpPayload = {
-    schemaVersion = "2.5-sharp",
-    timestamp = os.time(),
-    placeId = game.PlaceId,
-    gameId = game.GameId,
-    playerName = plr and plr.Name or "Unknown",
-    playerSnapshot = playerSnapshot,
-    eventGuis = eventGuis,
-    remotes = remotesList,
-    interactables = interactables,
-    clientScripts = clientScripts,
-    configPreviews = configPreviews,
-    decompiledScripts = decompiledScripts,
-    liveTraffic = liveTraffic,
-    eventWorld = eventWorld,
-    stages = serialize(rootStages, 1, 4)
-}
+if CONTINUOUS then
+    sendDump(false)
+    attachHooks()
+    local lastSentCount = #liveTraffic
 
-local jsonBody = HttpService:JSONEncode(dumpPayload)
-local sent = false
-
-local candidateHosts = {
-    "192.168.10.79",
-    "10.0.2.2",
-    "127.0.0.1",
-    "100.108.155.36",
-    "192.168.10.155"
-}
-
-for _, host in ipairs(candidateHosts) do
-    local ok, res = pcall(httpRequest, {
-        Url = string.format("http://%s:34872/api/dump", host),
-        Method = "POST",
-        Headers = { ["Content-Type"] = "application/json" },
-        Body = jsonBody
-    })
-    if ok and res and res.StatusCode == 200 then
-        local summary = string.format(
-            "✅ ส่งเข้า AI แล้ว! (%s)\nRemotes:%d | Prompts:%d | Scripts:%d | Traffic:%d",
-            host, #remotesList, #interactables, #decompiledScripts, #liveTraffic
-        )
-        notify("AutoDump v2.5 Success", summary, 8)
-        sent = true
-        break
+    _G.AUTODUMP_STOP = function()
+        if not capturing then return end
+        detachHooks()
+        if #liveTraffic > lastSentCount then
+            sendDump(true)
+        end
+        _G.AUTODUMP_STOP = nil
+        notify("AutoDump Stopped", string.format("🛑 หยุดดักจับแล้ว (รวม %d events)", #liveTraffic), 6)
     end
-end
 
-if not sent then
-    notify("AutoDump Failed", "❌ ไม่สามารถส่งข้อมูลหา AI ได้ (เช็ค Wi-Fi หรือ server.py)")
+    notify(
+        "AutoDump Continuous",
+        string.format("🎯 ดักจับต่อเนื่องเปิดแล้ว (ส่งทุก %d วิ | CaptureAll:%s)\nรัน _G.AUTODUMP_STOP() เพื่อหยุด", FLUSH_INTERVAL, tostring(CAPTURE_ALL)),
+        8
+    )
+
+    task.spawn(function()
+        while capturing do
+            task.wait(FLUSH_INTERVAL)
+            if not capturing then break end
+            if #liveTraffic > lastSentCount then
+                lastSentCount = #liveTraffic
+                sendDump(true)
+            end
+        end
+    end)
+elseif BURST_SECONDS > 0 then
+    attachHooks()
+    notify("AutoDump Burst", string.format("🎯 กำลังดักจับ Remote สด %.0f วิ — ลองกดขุด/ขาย/ตกปลา...", BURST_SECONDS), BURST_SECONDS)
+    task.wait(BURST_SECONDS)
+    detachHooks()
+    sendDump(false)
+else
+    sendDump(false)
 end
