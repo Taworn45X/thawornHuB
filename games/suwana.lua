@@ -267,10 +267,99 @@ local function clickHorseButtonInGui()
     return false
 end
 
+local function findNearbyHorse(maxDist)
+    local r = hrp()
+    if not r then return nil end
+    maxDist = maxDist or 65
+    local uid = tostring(lp.UserId)
+    local bestOwn, bestAny = nil, nil
+    local dOwn, dAny = maxDist, maxDist
+
+    for _, inst in ipairs(workspace:GetChildren()) do
+        local nl = tostring(inst.Name or ""):lower()
+        if inst:IsA("Model") and (nl:find("horse") or nl:find("ม้า")) then
+            local pos = pivotPos(inst)
+            if pos then
+                local d = flatDist(r.Position, pos)
+                if d <= maxDist then
+                    local prompt = inst:FindFirstChild("RidePrompt", true)
+                        or inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+                    local seat = inst:FindFirstChildWhichIsA("VehicleSeat", true)
+                        or inst:FindFirstChildWhichIsA("Seat", true)
+                    if prompt or seat then
+                        local isMine = tostring(inst.Name):find(uid, 1, true) ~= nil
+                            or inst:GetAttribute("Owner") == lp.UserId
+                            or inst:GetAttribute("OwnerUserId") == lp.UserId
+                        if isMine and d < dOwn then
+                            dOwn = d
+                            bestOwn = {model = inst, pos = pos, prompt = prompt, seat = seat, dist = d}
+                        elseif d < dAny then
+                            dAny = d
+                            bestAny = {model = inst, pos = pos, prompt = prompt, seat = seat, dist = d}
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestOwn or bestAny
+end
+
+local function mountHorseObj(horse)
+    if not horse then return false end
+    local r, h = hrp(), hum()
+    if not r or not h then return false end
+
+    setStatus(string.format("เดินไปขึ้นม้า (ห่าง %.0f หน่วย)...", horse.dist))
+    local walkT = tick()
+    while alive and not isSeated() and (tick() - walkT) < 5 do
+        r, h = hrp(), hum()
+        if not r or not h then return false end
+        local hp = pivotPos(horse.model) or horse.pos
+        local d = flatDist(r.Position, hp)
+        if d <= 9 then break end
+        h:MoveTo(hp)
+        task.wait(0.12)
+    end
+
+    if isSeated() then return true end
+    if horse.prompt and horse.prompt.Enabled then
+        if type(fireproximityprompt) == "function" then
+            pcall(fireproximityprompt, horse.prompt)
+        end
+        if VIM then
+            pcall(function()
+                VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                task.wait(0.08)
+                VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+            end)
+        end
+    end
+
+    local waitT = tick()
+    while alive and not isSeated() and (tick() - waitT) < 1.2 do
+        task.wait(0.1)
+    end
+
+    if not isSeated() and horse.seat and h then
+        pcall(function() horse.seat:Sit(h) end)
+        task.wait(0.3)
+    end
+    return isSeated()
+end
+
 local function trySummonHorse()
     if not Cfg.AutoHorse or isSeated() then return isSeated() end
-    if (tick() - lastHorseFailT) < 30 then return false end
+    if (tick() - lastHorseFailT) < 20 then return false end
 
+    -- 1. ถ้ามีม้าอยู่ใกล้ๆ แล้ว เดินไปขึ้นเลยไม่ต้องเรียกซ้ำ
+    local horse = findNearbyHorse(55)
+    if horse then
+        if mountHorseObj(horse) then return true end
+    end
+
+    -- 2. กด H เรียกม้า (หรือกดปุ่มเรียกม้าใน PlayerGui บน MuMu)
+    setStatus("กำลังกด H เรียกม้า...")
     if VIM then
         pcall(function()
             VIM:SendKeyEvent(true, Enum.KeyCode.H, false, game)
@@ -279,20 +368,26 @@ local function trySummonHorse()
         end)
     end
     local t0 = tick()
-    while alive and (tick() - t0) < 0.35 do
-        if isSeated() then return true end
-        task.wait(0.08)
+    while alive and not isSeated() and not horse and (tick() - t0) < 1.2 do
+        horse = findNearbyHorse(65)
+        task.wait(0.12)
     end
 
-    -- Fallback สำหรับ MuMu / Android: กดปุ่ม "เรียกม้า" ใน PlayerGui
-    if not isSeated() then
+    if not horse and not isSeated() then
         clickHorseButtonInGui()
+        local t1 = tick()
+        while alive and not isSeated() and not horse and (tick() - t1) < 1.5 do
+            horse = findNearbyHorse(65)
+            task.wait(0.12)
+        end
     end
 
-    local t1 = tick()
-    while alive and (tick() - t1) < 0.9 do
-        if isSeated() then return true end
-        task.wait(0.1)
+    if isSeated() then return true end
+
+    -- 3. เจอม้าที่เพิ่งเกิดแล้ว -> เดินไปขึ้นม้าจริง!
+    if horse and mountHorseObj(horse) then
+        setStatus("ขึ้นม้าแล้ว — ออกเดินทาง!")
+        return true
     end
 
     lastHorseFailT = tick()
