@@ -166,11 +166,15 @@ bind(RS.Stepped:Connect(function()
     end
 end))
 
+local function flatDist(a, b)
+    return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+end
+
 local function walkPathTo(pos, stopDist, timeout)
     local r, h = hrp(), hum()
     if not r or not h then return false end
-    stopDist = stopDist or 3.5
-    timeout = timeout or 45
+    stopDist = math.max(stopDist or 3.5, 4.5)
+    timeout = timeout or 60
     local t0 = tick()
     Move.cancel = false
 
@@ -178,7 +182,17 @@ local function walkPathTo(pos, stopDist, timeout)
     while alive and not Move.cancel and (tick() - t0) < timeout do
         r, h = hrp(), hum()
         if not r or not h then return false end
-        if (r.Position - pos).Magnitude <= stopDist then return true end
+        local dTotal = flatDist(r.Position, pos)
+        if dTotal <= stopDist then return true end
+
+        -- แบ่งเส้นทางทีละไม่เกิน 120 studs กัน PathfindingService ล้มเหลวในระยะไกล
+        local goal = pos
+        if dTotal > 140 then
+            local dir = Vector3.new(pos.X - r.Position.X, 0, pos.Z - r.Position.Z).Unit
+            local nx = r.Position.X + dir.X * 120
+            local nz = r.Position.Z + dir.Z * 120
+            goal = Vector3.new(nx, groundY(nx, nz, r.Position.Y) + 2, nz)
+        end
 
         local path = PathfindingService:CreatePath({
             AgentRadius = 2.5,
@@ -186,22 +200,21 @@ local function walkPathTo(pos, stopDist, timeout)
             AgentCanJump = true,
             WaypointSpacing = 6,
         })
-        local ok = pcall(function() path:ComputeAsync(r.Position, pos) end)
+        local ok = pcall(function() path:ComputeAsync(r.Position, goal) end)
         local wps = (ok and path.Status == Enum.PathStatus.Success) and path:GetWaypoints() or {}
 
         if #wps < 2 then
-            -- fallback เดินตรง + ตรวจติด
             local lastPos = r.Position
             local segT = tick()
-            h:MoveTo(pos)
+            h:MoveTo(goal)
             while alive and not Move.cancel and (tick() - segT) < 1.2 do
                 r, h = hrp(), hum()
                 if not r or not h then return false end
-                if (r.Position - pos).Magnitude <= stopDist then return true end
+                if flatDist(r.Position, pos) <= stopDist then return true end
                 task.wait(0.15)
             end
             r = hrp()
-            if r and (r.Position - lastPos).Magnitude < 1.5 then
+            if r and flatDist(r.Position, lastPos) < 1.5 then
                 stuckCount = stuckCount + 1
                 h.Jump = true
                 local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
@@ -219,7 +232,7 @@ local function walkPathTo(pos, stopDist, timeout)
                 if not alive or Move.cancel or (tick() - t0) >= timeout then break end
                 r, h = hrp(), hum()
                 if not r or not h then return false end
-                if (r.Position - pos).Magnitude <= stopDist then return true end
+                if flatDist(r.Position, pos) <= stopDist then return true end
 
                 local wp = wps[idx]
                 if wp.Action == Enum.PathWaypointAction.Jump then h.Jump = true end
@@ -229,12 +242,12 @@ local function walkPathTo(pos, stopDist, timeout)
                 while alive and not Move.cancel and (tick() - wpT) < 2.2 do
                     r, h = hrp(), hum()
                     if not r or not h then return false end
-                    if (r.Position - pos).Magnitude <= stopDist then return true end
-                    if (Vector3.new(r.Position.X, 0, r.Position.Z) - Vector3.new(wp.Position.X, 0, wp.Position.Z)).Magnitude <= 3.5 then
+                    if flatDist(r.Position, pos) <= stopDist then return true end
+                    if flatDist(r.Position, wp.Position) <= 3.5 then
                         break
                     end
                     if (tick() - lastCheckT) >= 1.2 then
-                        if (r.Position - lastCheckPos).Magnitude < 1.5 then
+                        if flatDist(r.Position, lastCheckPos) < 1.5 then
                             stuckCount = stuckCount + 1
                             h.Jump = true
                             local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
@@ -256,7 +269,7 @@ local function walkPathTo(pos, stopDist, timeout)
         end
     end
     r = hrp()
-    return r ~= nil and (r.Position - pos).Magnitude <= (stopDist + 1.5)
+    return r ~= nil and flatDist(r.Position, pos) <= (stopDist + 1.5)
 end
 
 local function goTo(pos, stop, timeout)
@@ -314,8 +327,14 @@ local function findTool(pred)
         if holder then for _, t in ipairs(holder:GetChildren()) do if t:IsA("Tool") and pred(t) then return t end end end
     end
 end
-local function isPick(t) return t:GetAttribute("IsPickaxe") == true or t.Name == "Pickaxe" end
-local function isAxe(t) return t:GetAttribute("WoodAxe") == true or t.Name == "Axe" end
+local function isPick(t)
+    local nl = tostring(t.Name or ""):lower()
+    return t:GetAttribute("IsPickaxe") == true or nl:find("pick") ~= nil or t.Name:find("อีเต้อ") ~= nil or t.Name:find("จอบ") ~= nil
+end
+local function isAxe(t)
+    local nl = tostring(t.Name or ""):lower()
+    return t:GetAttribute("WoodAxe") == true or nl:find("axe") ~= nil or t.Name:find("ขวาน") ~= nil
+end
 local function equip(pred)
     local t = findTool(pred)
     if not t then return nil end
@@ -404,7 +423,9 @@ local function nearestOre()
 end
 local function mineOnce()
     if not R.Swing then setStatus("ไม่พบระบบขุดแร่"); task.wait(2); return end
-    if not equip(isPick) then setStatus("ไม่มีจอบ — ซื้อ/ถือจอบก่อน"); task.wait(2); return end
+    if not equip(isPick) then
+        setStatus("ไม่พบจอบใน Backpack — ลองเดินไปขุดด้วยเครื่องมือที่ถืออยู่")
+    end
     local n = nearestOre()
     if not n then setStatus("ไม่เจอแร่ — รอเกิดใหม่"); release(); task.wait(2); return end
     local p = pivotPos(n)
