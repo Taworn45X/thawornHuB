@@ -10,6 +10,8 @@ local Players, RS, UIS = game:GetService("Players"), game:GetService("RunService
 local TweenService, Lighting, HttpS = game:GetService("TweenService"), game:GetService("Lighting"), game:GetService("HttpService")
 local CollectionService, RepStorage = game:GetService("CollectionService"), game:GetService("ReplicatedStorage")
 local PathfindingService = game:GetService("PathfindingService")
+local VIM = nil
+pcall(function() VIM = game:GetService("VirtualInputManager") end)
 local lp = Players.LocalPlayer
 
 local conns, alive = {}, true
@@ -24,6 +26,7 @@ local Cfg = {
     Mine = false, Wood = false, Rice = false, Sweep = false,
     HuntMonk = false, HuntNaga = false,
     MoveMode = "WalkPath",
+    AutoHorse = true, HorseMinDist = 55,
     Ores = {copper = true, iron = true, gold = true, diamond = true, emerald = true},
     Speed = 60, StandBack = 3.5,
     MineExtra = 0.05, WoodLead = 0.0,
@@ -105,6 +108,9 @@ local function loadRemotes()
     R.BuyPickaxe   = rem("GrocerySalesman", "BuyPickaxe")
     R.TrapAction   = rem("FishingExpansion", "Remotes", "TrapAction")
     R.FishTrade    = rem("FishBuyer", "Trade")
+    R.HorseThrottle = rem("HorseRide", "ThrottleState")
+    R.HorseJump     = rem("HorseRide", "JumpRequest")
+    R.HorseDismount = rem("HorseRide", "DismountRequest")
 end
 loadRemotes()
 
@@ -170,6 +176,48 @@ local function flatDist(a, b)
     return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
 end
 
+local function isSeated()
+    local h = hum()
+    return h ~= nil and (h.Sit or h.SeatPart ~= nil)
+end
+
+local function setHorseThrottle(on)
+    if R.HorseThrottle then
+        pcall(function() R.HorseThrottle:FireServer(on and true or false) end)
+    end
+end
+
+local function dismountHorse()
+    setHorseThrottle(false)
+    if not isSeated() then return end
+    if R.HorseDismount then
+        pcall(function() R.HorseDismount:FireServer() end)
+    end
+    local h = hum()
+    if h then
+        h.Sit = false
+        h.Jump = true
+    end
+    task.wait(0.25)
+end
+
+local function trySummonHorse()
+    if not Cfg.AutoHorse or isSeated() then return isSeated() end
+    if VIM then
+        pcall(function()
+            VIM:SendKeyEvent(true, Enum.KeyCode.H, false, game)
+            task.wait(0.08)
+            VIM:SendKeyEvent(false, Enum.KeyCode.H, false, game)
+        end)
+    end
+    local t0 = tick()
+    while alive and (tick() - t0) < 0.9 do
+        if isSeated() then return true end
+        task.wait(0.1)
+    end
+    return isSeated()
+end
+
 local function walkPathTo(pos, stopDist, timeout)
     local r, h = hrp(), hum()
     if not r or not h then return false end
@@ -178,12 +226,24 @@ local function walkPathTo(pos, stopDist, timeout)
     local t0 = tick()
     Move.cancel = false
 
+    local initDist = flatDist(r.Position, pos)
+    local usedHorse = false
+    if Cfg.AutoHorse and initDist > (Cfg.HorseMinDist or 55) then
+        setStatus("เรียกม้าเพื่อเดินทางไกล...")
+        usedHorse = trySummonHorse()
+    end
+
     local stuckCount = 0
     while alive and not Move.cancel and (tick() - t0) < timeout do
         r, h = hrp(), hum()
-        if not r or not h then return false end
+        if not r or not h then break end
         local dTotal = flatDist(r.Position, pos)
-        if dTotal <= stopDist then return true end
+        if dTotal <= stopDist then
+            if isSeated() or usedHorse then dismountHorse() end
+            return true
+        end
+
+        if isSeated() then setHorseThrottle(true) end
 
         -- แบ่งเส้นทางทีละไม่เกิน 120 studs กัน PathfindingService ล้มเหลวในระยะไกล
         local goal = pos
@@ -209,18 +269,25 @@ local function walkPathTo(pos, stopDist, timeout)
             h:MoveTo(goal)
             while alive and not Move.cancel and (tick() - segT) < 1.2 do
                 r, h = hrp(), hum()
-                if not r or not h then return false end
-                if flatDist(r.Position, pos) <= stopDist then return true end
+                if not r or not h then break end
+                if flatDist(r.Position, pos) <= stopDist then
+                    if isSeated() or usedHorse then dismountHorse() end
+                    return true
+                end
                 task.wait(0.15)
             end
             r = hrp()
             if r and flatDist(r.Position, lastPos) < 1.5 then
                 stuckCount = stuckCount + 1
-                h.Jump = true
+                if isSeated() and R.HorseJump then
+                    pcall(function() R.HorseJump:FireServer() end)
+                else
+                    h.Jump = true
+                end
                 local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
                 h:MoveTo(r.Position + side)
                 task.wait(0.45)
-                if stuckCount >= 3 then return false end
+                if stuckCount >= 3 then break end
             else
                 stuckCount = 0
             end
@@ -231,29 +298,45 @@ local function walkPathTo(pos, stopDist, timeout)
             for idx = 2, #wps do
                 if not alive or Move.cancel or (tick() - t0) >= timeout then break end
                 r, h = hrp(), hum()
-                if not r or not h then return false end
-                if flatDist(r.Position, pos) <= stopDist then return true end
+                if not r or not h then break end
+                if flatDist(r.Position, pos) <= stopDist then
+                    if isSeated() or usedHorse then dismountHorse() end
+                    return true
+                end
 
                 local wp = wps[idx]
-                if wp.Action == Enum.PathWaypointAction.Jump then h.Jump = true end
+                if wp.Action == Enum.PathWaypointAction.Jump then
+                    if isSeated() and R.HorseJump then
+                        pcall(function() R.HorseJump:FireServer() end)
+                    else
+                        h.Jump = true
+                    end
+                end
                 h:MoveTo(wp.Position)
 
                 local wpT = tick()
                 while alive and not Move.cancel and (tick() - wpT) < 2.2 do
                     r, h = hrp(), hum()
-                    if not r or not h then return false end
-                    if flatDist(r.Position, pos) <= stopDist then return true end
+                    if not r or not h then break end
+                    if flatDist(r.Position, pos) <= stopDist then
+                        if isSeated() or usedHorse then dismountHorse() end
+                        return true
+                    end
                     if flatDist(r.Position, wp.Position) <= 3.5 then
                         break
                     end
                     if (tick() - lastCheckT) >= 1.2 then
                         if flatDist(r.Position, lastCheckPos) < 1.5 then
                             stuckCount = stuckCount + 1
-                            h.Jump = true
+                            if isSeated() and R.HorseJump then
+                                pcall(function() R.HorseJump:FireServer() end)
+                            else
+                                h.Jump = true
+                            end
                             local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
                             h:MoveTo(r.Position + side)
                             task.wait(0.4)
-                            if stuckCount >= 3 then return false end
+                            if stuckCount >= 3 then break end
                             needRecompute = true
                             break
                         else
@@ -264,10 +347,11 @@ local function walkPathTo(pos, stopDist, timeout)
                     end
                     task.wait(0.1)
                 end
-                if needRecompute then break end
+                if needRecompute or stuckCount >= 3 then break end
             end
         end
     end
+    if isSeated() or usedHorse then dismountHorse() end
     r = hrp()
     return r ~= nil and flatDist(r.Position, pos) <= (stopDist + 1.5)
 end
@@ -435,6 +519,7 @@ local function mineOnce()
     local stand = p + away * Cfg.StandBack + Vector3.new(0, 1.5, 0)
     setStatus("ไปที่แร่ " .. tostring(n:GetAttribute("OreId") or "?"))
     if not goTo(stand, 1.2, 70) then release(); return end
+    dismountHorse()
     local t0 = tick()
     while alive and Cfg.Mine and nodeAlive(n) and tick() - t0 < 30 do
         holdAt(stand, p)
@@ -1390,6 +1475,7 @@ modeToggle(farm, "ออโต้นาข้าว", "Rice", "ซื้อเ�
 modeToggle(farm, "ออโต้กวาดลานวัด", "Sweep", "กวาดตามจุด SweepPrompt ที่วัด")
 farm.section("การเคลื่อนที่")
 farm.choice("โหมดการเดิน", "MoveMode", {"WalkPath", "GroundGlide", "Fly"})
+farm.toggle("ขี่ม้าอัตโนมัติ (AutoHorse)", Cfg, "AutoHorse", nil, "ระยะ > 55 หน่วยจะกด H เรียกม้าวิ่งไป แล้วลงม้าอัตโนมัติก่อนขุด")
 farm.slider("ความเร็ว (GroundGlide / Fly)", "Speed", 20, 200, 5, px)
 farm.slider("ยืนห่างจากเป้าหมาย", "StandBack", 2, 6, 0.5)
 farm.toggle("Noclip (เฉพาะ GroundGlide / Fly)", Cfg, "Noclip", nil, "โหมด WalkPath ไม่ต้องใช้ Noclip")
