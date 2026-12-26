@@ -54,7 +54,63 @@ if not httpRequest then
     return
 end
 
-notify("AutoDump v2.5", "⏳ กำลังสแกน Remotes, Interactables, Attributes, Scripts สู่ AI...")
+notify("AutoDump v2.5", "⏳ กำลังเช็คการเชื่อมต่อ Bridge...")
+
+local candidateHosts = {
+    "127.0.0.1",
+    "192.168.10.79",
+    "10.0.2.2",
+    "100.108.155.36",
+    "192.168.10.155"
+}
+local activeHost = nil
+
+local function findActiveHost(timeoutSec)
+    timeoutSec = timeoutSec or 4
+    local done = 0
+    local total = #candidateHosts
+    local winner = nil
+    local lastErr = "timeout"
+
+    for _, host in ipairs(candidateHosts) do
+        task.spawn(function()
+            local ok, res = pcall(httpRequest, {
+                Url = string.format("http://%s:34872/health", host),
+                Method = "GET"
+            })
+            if not winner then
+                if ok and res and res.StatusCode == 200 then
+                    winner = host
+                elseif not ok then
+                    lastErr = tostring(res)
+                elseif res then
+                    lastErr = "HTTP " .. tostring(res.StatusCode or "?")
+                end
+            end
+            done = done + 1
+        end)
+    end
+
+    local t0 = os.clock()
+    while not winner and done < total and (os.clock() - t0) < timeoutSec do
+        task.wait(0.05)
+    end
+
+    if winner then
+        activeHost = winner
+        return winner, nil
+    end
+    return nil, lastErr
+end
+
+do
+    local found, err = findActiveHost(4)
+    if not found then
+        notify("AutoDump Failed", "❌ เชื่อมต่อ Bridge ไม่ได้ (" .. tostring(err):sub(1, 80) .. ")", 8)
+        return
+    end
+    notify("AutoDump v2.5", "✅ พบ Bridge (" .. found .. ") กำลังสแกน...", 4)
+end
 
 -- ==============================================================================
 -- Safe Value & Instance Serializers
@@ -426,34 +482,7 @@ local dumpPayload = {
     stages = serialize(rootStages, 1, 4)
 }
 
-local candidateHosts = {
-    "192.168.10.79",
-    "10.0.2.2",
-    "127.0.0.1",
-    "100.108.155.36",
-    "192.168.10.155"
-}
-local activeHost = nil
-
-local function findActiveHost()
-    local lastErr = "no_response"
-    for _, host in ipairs(candidateHosts) do
-        local ok, res = pcall(httpRequest, {
-            Url = string.format("http://%s:34872/health", host),
-            Method = "GET"
-        })
-        if ok and res and res.StatusCode == 200 then
-            activeHost = host
-            return host, nil
-        end
-        if not ok then
-            lastErr = tostring(res)
-        elseif res then
-            lastErr = "HTTP " .. tostring(res.StatusCode or "?")
-        end
-    end
-    return nil, lastErr
-end
+-- activeHost already discovered via parallel /health probe at startup
 
 local function sendDump(silent)
     dumpPayload.timestamp = os.time()
