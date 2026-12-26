@@ -299,6 +299,46 @@ local function trySummonHorse()
     return false
 end
 
+-- พิกัดจริงจาก LiveBridge AutoDump (PlaceId 112090289664622)
+local MINE_ENTRANCE_POS = Vector3.new(-963.00, 31.00, -871.00) -- Workspace.MiningCaveEntrance
+local MINE_CORE_POS     = Vector3.new(-1080.00, -3.00, -950.00) -- Workspace.OreSpawnPoints
+local SELL_NPC_POS      = Vector3.new(-133.22, 16.96, 902.09)   -- Workspace.คนรับขายของ
+
+local function findOpenEscapeDir(origin)
+    local p = RaycastParams.new()
+    p.FilterType = Enum.RaycastFilterType.Exclude
+    p.FilterDescendantsInstances = {char()}
+    local bestDir, bestLen = nil, 0
+    for i = 0, 7 do
+        local ang = (math.pi * 2 / 8) * i
+        local dir = Vector3.new(math.cos(ang), 0, math.sin(ang))
+        local res = workspace:Raycast(origin + Vector3.new(0, 1.5, 0), dir * 28, p)
+        local len = res and (res.Position - origin).Magnitude or 28
+        if len > bestLen then
+            bestLen = len
+            bestDir = dir
+        end
+    end
+    return bestDir, bestLen
+end
+
+local function computeSmartPath(fromPos, toPos)
+    for _, radius in ipairs({1.6, 1.1}) do
+        local path = PathfindingService:CreatePath({
+            AgentRadius = radius,
+            AgentHeight = 4.5,
+            AgentCanJump = true,
+            WaypointSpacing = 4,
+        })
+        local ok = pcall(function() path:ComputeAsync(fromPos, toPos) end)
+        if ok and path.Status == Enum.PathStatus.Success then
+            local wps = path:GetWaypoints()
+            if #wps >= 2 then return wps end
+        end
+    end
+    return {}
+end
+
 local function walkPathTo(pos, stopDist, timeout)
     local r, h = hrp(), hum()
     if not r or not h then return false end
@@ -310,7 +350,7 @@ local function walkPathTo(pos, stopDist, timeout)
     local initDist = flatDist(r.Position, pos)
     local usedHorse = false
     if Cfg.AutoHorse and initDist > (Cfg.HorseMinDist or 55) then
-        setStatus("เรียกม้าเพื่อเดินทางไกล...")
+        setStatus(string.format("เรียกม้าเดินทาง (อีก %.0f หน่วย)...", initDist))
         usedHorse = trySummonHorse()
     end
 
@@ -324,7 +364,12 @@ local function walkPathTo(pos, stopDist, timeout)
             return true
         end
 
-        if isSeated() then setHorseThrottle(true) end
+        if isSeated() then
+            setHorseThrottle(true)
+            setStatus(string.format("กำลังขี่ม้าไปเป้าหมาย (อีก %.0f หน่วย)", dTotal))
+        else
+            setStatus(string.format("กำลังเดินไปเป้าหมาย (อีก %.0f หน่วย)", dTotal))
+        end
 
         -- แบ่งเส้นทางทีละไม่เกิน 120 studs กัน PathfindingService ล้มเหลวในระยะไกล
         local goal = pos
@@ -335,19 +380,14 @@ local function walkPathTo(pos, stopDist, timeout)
             goal = Vector3.new(nx, groundY(nx, nz, r.Position.Y) + 2, nz)
         end
 
-        local path = PathfindingService:CreatePath({
-            AgentRadius = 2.5,
-            AgentHeight = 5,
-            AgentCanJump = true,
-            WaypointSpacing = 6,
-        })
-        local ok = pcall(function() path:ComputeAsync(r.Position, goal) end)
-        local wps = (ok and path.Status == Enum.PathStatus.Success) and path:GetWaypoints() or {}
+        local wps = computeSmartPath(r.Position, goal)
 
         if #wps < 2 then
             local lastPos = r.Position
             local segT = tick()
-            if isSeated() then steerHorseToward(goal) else h:MoveTo(goal) end
+            local escDir, escLen = findOpenEscapeDir(r.Position)
+            local fallbackTarget = (escDir and escLen > 8) and (r.Position + escDir * math.min(escLen - 2, 18)) or goal
+            if isSeated() then steerHorseToward(goal) else h:MoveTo(fallbackTarget) end
             while alive and not Move.cancel and (tick() - segT) < 1.2 do
                 r, h = hrp(), hum()
                 if not r or not h then break end
@@ -367,15 +407,17 @@ local function walkPathTo(pos, stopDist, timeout)
                     usedHorse = false
                     stuckCount = 0
                 else
+                    setStatus("ติดผนัง/ประตู — กำลังหาทางออกอัตโนมัติ")
                     if isSeated() and R.HorseJump then
                         pcall(function() R.HorseJump:FireServer() end)
                     else
                         h.Jump = true
                     end
-                    local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
+                    local eDir, eLen = findOpenEscapeDir(r.Position)
+                    local side = (eDir and eLen > 6) and (eDir * math.min(eLen - 1, 14)) or (r.CFrame.RightVector * ((stuckCount % 2 == 0) and 8 or -8))
                     if isSeated() then steerHorseToward(r.Position + side) else h:MoveTo(r.Position + side) end
                     task.wait(0.45)
-                    if stuckCount >= 3 then break end
+                    if stuckCount >= 4 then break end
                 end
             else
                 stuckCount = 0
@@ -553,11 +595,11 @@ local lastSell = 0
 local function doSell()
     if not R.ItemTrade then notify("ไม่พบ Remote ขายของ"); return end
     local npc = findPath({"คนรับขายของ"})
-    local p = pivotPos(npc)
-    if not p then notify("ไม่พบ NPC คนรับขายของ"); return end
+    local p = pivotPos(npc) or SELL_NPC_POS
     local back = hrp() and hrp().Position
-    setStatus("กำลังไปขายของ")
-    if goTo(p + Vector3.new(0, 0, 4), 4, 90) then
+    setStatus("กำลังไปขายของที่คนรับขายของ...")
+    if goTo(p + Vector3.new(0, 0, 4), 5, 120) then
+        dismountHorse()
         task.wait(0.3)
         local ok, a, b = pcall(function() return R.ItemTrade:InvokeServer("SellAll") end)
         Stat.sold = Stat.sold + 1
@@ -605,18 +647,31 @@ local function mineOnce()
     end
     local n = nearestOre()
     if not n then
-        -- ถ้ายังไม่เจอแร่ (เช่น ยืนอยู่ในเมือง) ให้ขี่ม้า/เดินไปโซนเหมืองก่อนเพื่อโหลดแร่
-        local zone = findPath({"MiningToolCrate"})
-        local zp = pivotPos(zone)
+        -- 2-Stage Smart Mine Travel ใช้พิกัดจริงจาก LiveBridge Dump (MiningCaveEntrance -> OreSpawnPoints)
         local r = hrp()
-        if zp and r and flatDist(r.Position, zp) > 20 then
-            setStatus("ยังไม่เจอแร่แถวนี้ — กำลังไปโซนเหมือง...")
-            goTo(zp + Vector3.new(0, 2, 0), 12, 90)
-            task.wait(0.8)
+        local entrance = findPath({"MiningCaveEntrance"})
+        local ep = pivotPos(entrance) or MINE_ENTRANCE_POS
+        if r and flatDist(r.Position, ep) > 25 and flatDist(r.Position, MINE_CORE_POS) > 120 then
+            setStatus("ยังไม่เจอแร่ — กำลังขี่ม้า/เดินไปปากถ้ำเหมือง...")
+            goTo(ep, 10, 120)
+            dismountHorse()
+            task.wait(0.4)
             n = nearestOre()
         end
         if not n then
-            setStatus("ไม่เจอแร่ — รอเกิดใหม่")
+            r = hrp()
+            if r and flatDist(r.Position, MINE_CORE_POS) > 20 then
+                setStatus("ลงม้าแล้ว — เดินเข้าโซนแร่ในเหมือง...")
+                local prevHorse = Cfg.AutoHorse
+                Cfg.AutoHorse = false
+                goTo(MINE_CORE_POS, 12, 90)
+                Cfg.AutoHorse = prevHorse
+                task.wait(0.6)
+                n = nearestOre()
+            end
+        end
+        if not n then
+            setStatus("ไม่เจอแร่ในเหมือง — รอเกิดใหม่")
             release()
             task.wait(2)
             return
