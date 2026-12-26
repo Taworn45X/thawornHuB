@@ -31,7 +31,8 @@ local CONTINUOUS       = (_G.AUTODUMP_CONTINUOUS == true) or (BURST_SECONDS < 0)
 local CAPTURE_ALL      = (_G.AUTODUMP_CAPTURE_ALL == true)
 local FLUSH_INTERVAL   = tonumber(_G.AUTODUMP_FLUSH_INTERVAL) or 5
 local ENABLE_DECOMPILE = (_G.AUTODUMP_DECOMPILE == true)
-local MAX_TRAFFIC_LOGS = tonumber(_G.AUTODUMP_MAX_LOGS) or 500
+local MAX_TRAFFIC_LOGS = tonumber(_G.AUTODUMP_MAX_LOGS) or 2000
+local MAX_PER_SIG      = tonumber(_G.AUTODUMP_MAX_PER_REMOTE) or 5
 local MAX_INTERACT     = 150
 local MAX_CONFIGS      = 20
 local MAX_DECOMPILE    = 8
@@ -482,6 +483,8 @@ local rootStages = (workspace:FindFirstChild("Game") and workspace.Game:FindFirs
 -- 9. LiveBridge Sender (caches activeHost for fast continuous flushes)
 -- ==============================================================================
 local liveTraffic = {}
+local trafficDropped = {}
+local sigCounts = {}
 local dumpPayload = {
     schemaVersion = "2.5-sharp",
     timestamp = os.time(),
@@ -496,6 +499,7 @@ local dumpPayload = {
     configPreviews = configPreviews,
     decompiledScripts = decompiledScripts,
     liveTraffic = liveTraffic,
+    trafficDropped = trafficDropped,
     eventWorld = eventWorld,
     stages = serialize(rootStages, 1, 4)
 }
@@ -631,6 +635,14 @@ local function attachHooks()
 
     local function pushLog(entry)
         if not capturing or #liveTraffic >= MAX_TRAFFIC_LOGS then return end
+        local a1 = (entry.args and entry.args[1] ~= nil) and tostring(entry.args[1]) or ""
+        local sig = tostring(entry.dir) .. "|" .. tostring(entry.fromExecutor) .. "|" .. tostring(entry.method) .. "|" .. tostring(entry.remote) .. "|" .. a1
+        local c = (sigCounts[sig] or 0) + 1
+        sigCounts[sig] = c
+        if c > MAX_PER_SIG then
+            trafficDropped[sig] = (trafficDropped[sig] or 0) + 1
+            return
+        end
         entry.t = math.floor(os.clock() * 1000) / 1000
         table.insert(liveTraffic, entry)
     end
