@@ -56,6 +56,7 @@ pcall(function()
     if isfile and isfile(SAVE) then mergeInto(Cfg, HttpS:JSONDecode(readfile(SAVE))) end
 end)
 Cfg.Mine, Cfg.Wood, Cfg.Rice, Cfg.Sweep, Cfg.FishReplay, Cfg.HuntMonk, Cfg.HuntNaga, Cfg.Cultivate = false, false, false, false, false, false, false, false
+Cfg.MoveMode = "WalkPath"
 local saveQ = false
 local function save()
     if saveQ then return end
@@ -226,18 +227,7 @@ local function steerHorseToward(targetPos)
         end)
     end
 
-    -- หันหัวม้าให้ตรง waypoint แบบนุ่มนวลสำหรับม้าแบบ custom rig
-    pcall(function()
-        local root = seat.Parent and seat.Parent:IsA("Model") and seat.Parent.PrimaryPart or seat
-        if root and flatDir.Magnitude > 4 then
-            local cur = root.CFrame.Position
-            local lookPt = Vector3.new(targetPos.X, cur.Y, targetPos.Z)
-            if (lookPt - cur).Magnitude > 0.5 then
-                root.CFrame = root.CFrame:Lerp(CFrame.lookAt(cur, lookPt), 0.25)
-            end
-        end
-    end)
-
+    -- ใช้เฉพาะ VehicleSeat + ThrottleState ไม่เขียน CFrame เพื่อกัน Anti-Warp
     setHorseThrottle(true)
     return true
 end
@@ -489,14 +479,8 @@ local function goTo(pos, stop, timeout)
     return r ~= nil and (r.Position - pos).Magnitude <= (stop or 1.5) + 1
 end
 local function holdAt(pos, lookAtPos)
-    local r = hrp()
     if Cfg.MoveMode == "WalkPath" then
-        if r then
-            local look = Vector3.new(lookAtPos.X, r.Position.Y, lookAtPos.Z)
-            if (look - r.Position).Magnitude > 0.1 then
-                r.CFrame = CFrame.lookAt(r.Position, look)
-            end
-        end
+        -- ไม่เขียน CFrame ใน WalkPath เพื่อกัน Anti-Warp ดึงกลับ
         return
     end
     local look = Vector3.new(lookAtPos.X, pos.Y, lookAtPos.Z)
@@ -620,7 +604,24 @@ local function mineOnce()
         setStatus("ไม่พบจอบใน Backpack — ลองเดินไปขุดด้วยเครื่องมือที่ถืออยู่")
     end
     local n = nearestOre()
-    if not n then setStatus("ไม่เจอแร่ — รอเกิดใหม่"); release(); task.wait(2); return end
+    if not n then
+        -- ถ้ายังไม่เจอแร่ (เช่น ยืนอยู่ในเมือง) ให้ขี่ม้า/เดินไปโซนเหมืองก่อนเพื่อโหลดแร่
+        local zone = findPath({"MiningToolCrate"})
+        local zp = pivotPos(zone)
+        local r = hrp()
+        if zp and r and flatDist(r.Position, zp) > 20 then
+            setStatus("ยังไม่เจอแร่แถวนี้ — กำลังไปโซนเหมือง...")
+            goTo(zp + Vector3.new(0, 2, 0), 12, 90)
+            task.wait(0.8)
+            n = nearestOre()
+        end
+        if not n then
+            setStatus("ไม่เจอแร่ — รอเกิดใหม่")
+            release()
+            task.wait(2)
+            return
+        end
+    end
     local p = pivotPos(n)
     local r = hrp()
     local away = Vector3.new(r.Position.X - p.X, 0, r.Position.Z - p.Z)
@@ -1408,6 +1409,7 @@ _G.__THAWORN_SUWANA_STOP = function()
     pcall(function() RS:UnbindFromRenderStep("ThawornSuwanaFishZone") end)
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
     Cfg.Mine, Cfg.Wood, Cfg.Rice, Cfg.Sweep, Cfg.FishReplay, Cfg.HuntMonk, Cfg.HuntNaga, Cfg.Cultivate = false, false, false, false, false, false, false, false
+Cfg.MoveMode = "WalkPath"
     Fish.recording = false
     Cfg.FishBigZone = false
     pcall(function() if workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView = origFOV end end)
