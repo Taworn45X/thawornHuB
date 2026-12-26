@@ -1,23 +1,39 @@
 --!nocheck
 -- ==============================================================================
---  Roblox LiveBridge AutoDump (Classic Fast Edition)
---  One-Click Event GUI, Remotes & Stage Geometry Dumper for AI Agent
---  Zero UI • Pure Background • Instant 1-Second Capture
+--  Roblox LiveBridge AutoDump v2.5 (Sharp Edition)
+--  Tier A: Remotes (fullName + UnreliableRemoteEvent), Interactables, Attributes/Tags,
+--          Player Snapshot, Client Scripts Index & Safe Config Previews
+--  Tier B: Targeted Mobile-Safe Decompile (capped count & length)
+--  Tier C: Optional Burst Remote Capture (Outbound __namecall + Inbound OnClientEvent)
+--          Set _G.AUTODUMP_BURST_SECONDS = 10 before running to capture live traffic
 -- ==============================================================================
 
-local HttpService = game:GetService("HttpService")
-local StarterGui  = game:GetService("StarterGui")
-local Players     = game:GetService("Players")
+local HttpService       = game:GetService("HttpService")
+local StarterGui        = game:GetService("StarterGui")
+local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local plr         = Players.LocalPlayer
+local ReplicatedFirst   = game:GetService("ReplicatedFirst")
+local CollectionService = game:GetService("CollectionService")
+
+local plr = Players.LocalPlayer
 local httpRequest = (syn and syn.request) or (http and http.request) or http_request or request
 
-local function notify(title, text)
+-- Config knobs (override via _G before running)
+local BURST_SECONDS    = tonumber(_G.AUTODUMP_BURST_SECONDS) or 0
+local ENABLE_DECOMPILE = (_G.AUTODUMP_DECOMPILE ~= false)
+local MAX_TRAFFIC_LOGS = 120
+local MAX_INTERACT     = 150
+local MAX_CONFIGS      = 20
+local MAX_DECOMPILE    = 8
+local MAX_DECOMP_CHARS = 4000
+local MAX_REMOTES_HOOK = 150
+
+local function notify(title, text, dur)
     pcall(function()
         StarterGui:SetCore("SendNotification", {
             Title = title,
             Text = text,
-            Duration = 6
+            Duration = dur or 6
         })
     end)
     print("[" .. title .. "] " .. text)
@@ -28,7 +44,73 @@ if not httpRequest then
     return
 end
 
-notify("AutoDump", "⏳ กำลังสแกน PlayerGui, Remotes & Map สู่ AI...")
+notify("AutoDump v2.5", "⏳ กำลังสแกน Remotes, Interactables, Attributes, Scripts สู่ AI...")
+
+-- ==============================================================================
+-- Safe Value & Instance Serializers
+-- ==============================================================================
+local function safeGetPos(inst)
+    if not inst then return nil end
+    if inst:IsA("BasePart") then
+        return string.format("%.2f, %.2f, %.2f", inst.Position.X, inst.Position.Y, inst.Position.Z)
+    end
+    if inst:IsA("Attachment") then
+        return string.format("%.2f, %.2f, %.2f", inst.WorldPosition.X, inst.WorldPosition.Y, inst.WorldPosition.Z)
+    end
+    local p = inst.Parent
+    if p and p:IsA("BasePart") then
+        return string.format("%.2f, %.2f, %.2f", p.Position.X, p.Position.Y, p.Position.Z)
+    elseif p and p:IsA("Model") then
+        local ok, cf = pcall(p.GetPivot, p)
+        if ok and cf then
+            return string.format("%.2f, %.2f, %.2f", cf.Position.X, cf.Position.Y, cf.Position.Z)
+        end
+    end
+    return nil
+end
+
+local function serializeValue(val, depth, seen)
+    depth = depth or 0
+    local t = typeof(val)
+    if t == "string" then
+        return (#val > 200) and (val:sub(1, 200) .. "...") or val
+    elseif t == "number" or t == "boolean" or t == "nil" then
+        return val
+    elseif t == "Instance" then
+        local ok, fn = pcall(val.GetFullName, val)
+        return { __type = "Instance", class = val.ClassName, path = ok and fn or val.Name }
+    elseif t == "Vector3" then
+        return string.format("V3(%.2f, %.2f, %.2f)", val.X, val.Y, val.Z)
+    elseif t == "Vector2" then
+        return string.format("V2(%.2f, %.2f)", val.X, val.Y)
+    elseif t == "CFrame" then
+        local p = val.Position
+        return string.format("CF(%.2f, %.2f, %.2f)", p.X, p.Y, p.Z)
+    elseif t == "Color3" then
+        return string.format("RGB(%d, %d, %d)", math.floor(val.R * 255), math.floor(val.G * 255), math.floor(val.B * 255))
+    elseif t == "EnumItem" then
+        return tostring(val)
+    elseif t == "table" then
+        if depth >= 4 then return "{...}" end
+        seen = seen or {}
+        if seen[val] then return "<cycle>" end
+        seen[val] = true
+        local out, count = {}, 0
+        for k, v in pairs(val) do
+            count = count + 1
+            if count > 24 then
+                out["__truncated"] = true
+                break
+            end
+            local ks = tostring(k)
+            out[ks] = serializeValue(v, depth + 1, seen)
+        end
+        seen[val] = nil
+        return out
+    else
+        return tostring(val)
+    end
+end
 
 local function serialize(inst, depth, maxDepth)
     if not inst then return nil end
@@ -42,8 +124,8 @@ local function serialize(inst, depth, maxDepth)
         pcall(function() node.canCollide = inst.CanCollide end)
     end
     if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
-        pcall(function() 
-            node.text = inst.Text 
+        pcall(function()
+            node.text = inst.Text
             node.visible = inst.Visible
         end)
     end
@@ -51,6 +133,23 @@ local function serialize(inst, depth, maxDepth)
         pcall(function()
             node.visible = inst.Visible
         end)
+    end
+
+    -- Enrich with Attributes & CollectionService Tags when non-empty
+    local okAttr, attrs = pcall(inst.GetAttributes, inst)
+    if okAttr and type(attrs) == "table" and next(attrs) ~= nil then
+        local clean = {}
+        local n = 0
+        for k, v in pairs(attrs) do
+            n = n + 1
+            if n > 20 then break end
+            clean[tostring(k)] = serializeValue(v, 1)
+        end
+        node.attributes = clean
+    end
+    local okTags, tags = pcall(CollectionService.GetTags, CollectionService, inst)
+    if okTags and type(tags) == "table" and #tags > 0 then
+        node.tags = tags
     end
 
     if depth < maxDepth then
@@ -66,7 +165,9 @@ local function serialize(inst, depth, maxDepth)
     return node
 end
 
--- 1. Scan PlayerGui for Event Windows / Buttons / Stats
+-- ==============================================================================
+-- 1. Scan PlayerGui (backward-compatible)
+-- ==============================================================================
 local eventGuis = {}
 if plr and plr:FindFirstChild("PlayerGui") then
     for _, gui in ipairs(plr.PlayerGui:GetChildren()) do
@@ -74,21 +175,206 @@ if plr and plr:FindFirstChild("PlayerGui") then
     end
 end
 
--- 2. Scan ReplicatedStorage Packets & Remotes
+-- ==============================================================================
+-- 2. Scan Remotes (ReplicatedStorage + Workspace + ReplicatedFirst)
+-- ==============================================================================
 local remotesList = {}
+local hookableEvents = {}
+local remoteSeen = {}
+
+local function scanRemotesIn(root)
+    if not root then return end
+    pcall(function()
+        for _, d in ipairs(root:GetDescendants()) do
+            if d:IsA("RemoteEvent")
+                or d:IsA("UnreliableRemoteEvent")
+                or d:IsA("RemoteFunction")
+                or d:IsA("BindableEvent")
+                or d:IsA("BindableFunction")
+                or d:IsA("ModuleScript")
+            then
+                local full = d:GetFullName()
+                if not remoteSeen[full] then
+                    remoteSeen[full] = true
+                    table.insert(remotesList, {
+                        name = d.Name,
+                        class = d.ClassName,
+                        parent = d.Parent and d.Parent.Name or "",
+                        fullName = full
+                    })
+                    if (d:IsA("RemoteEvent") or d:IsA("UnreliableRemoteEvent")) and #hookableEvents < MAX_REMOTES_HOOK then
+                        table.insert(hookableEvents, d)
+                    end
+                end
+            end
+        end
+    end)
+end
+
+scanRemotesIn(ReplicatedStorage)
+scanRemotesIn(workspace)
+scanRemotesIn(ReplicatedFirst)
+
+-- ==============================================================================
+-- 3. Scan Workspace Interactables (ProximityPrompt & ClickDetector)
+-- ==============================================================================
+local interactables = {}
 pcall(function()
-    for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
-        if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("BindableEvent") or d:IsA("BindableFunction") or d:IsA("ModuleScript") then
-            table.insert(remotesList, {
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if #interactables >= MAX_INTERACT then break end
+        if d:IsA("ProximityPrompt") then
+            table.insert(interactables, {
+                class = "ProximityPrompt",
                 name = d.Name,
-                class = d.ClassName,
-                parent = d.Parent and d.Parent.Name or ""
+                fullName = d:GetFullName(),
+                actionText = d.ActionText,
+                objectText = d.ObjectText,
+                maxDist = d.MaxActivationDistance,
+                holdDuration = d.HoldDuration,
+                enabled = d.Enabled,
+                pos = safeGetPos(d)
+            })
+        elseif d:IsA("ClickDetector") then
+            table.insert(interactables, {
+                class = "ClickDetector",
+                name = d.Name,
+                fullName = d:GetFullName(),
+                maxDist = d.MaxActivationDistance,
+                pos = safeGetPos(d)
             })
         end
     end
 end)
 
--- 3. Scan Workspace for Event Booth / Models
+-- ==============================================================================
+-- 4. Player Snapshot (pos, leaderstats, backpack, equipped)
+-- ==============================================================================
+local playerSnapshot = {
+    pos = nil,
+    leaderstats = {},
+    backpack = {},
+    equipped = nil
+}
+pcall(function()
+    if not plr then return end
+    local char = plr.Character
+    if char then
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            playerSnapshot.pos = string.format("%.2f, %.2f, %.2f", hrp.Position.X, hrp.Position.Y, hrp.Position.Z)
+        end
+        local tool = char:FindFirstChildOfClass("Tool")
+        if tool then playerSnapshot.equipped = tool.Name end
+    end
+    local ls = plr:FindFirstChild("leaderstats")
+    if ls then
+        for _, v in ipairs(ls:GetChildren()) do
+            if v:IsA("ValueBase") then
+                playerSnapshot.leaderstats[v.Name] = v.Value
+            end
+        end
+    end
+    local bp = plr:FindFirstChild("Backpack")
+    if bp then
+        for _, t in ipairs(bp:GetChildren()) do
+            if t:IsA("Tool") then
+                table.insert(playerSnapshot.backpack, t.Name)
+            end
+        end
+    end
+end)
+
+-- ==============================================================================
+-- 5. Client Scripts Index & Safe Config Previews
+-- ==============================================================================
+local clientScripts = {}
+local configPreviews = {}
+local decompileCandidates = {}
+
+local scriptRoots = {}
+if plr and plr:FindFirstChild("PlayerScripts") then
+    table.insert(scriptRoots, plr.PlayerScripts)
+end
+table.insert(scriptRoots, ReplicatedStorage)
+table.insert(scriptRoots, ReplicatedFirst)
+
+local CONFIG_PATTERN = "config|data|item|ore|fish|shop|crop|rice|wood|mine|reward"
+local DECOMP_PATTERN = "mine|wood|rice|fish|shop|trade|sell|farm|remote|client|controller|system"
+
+local function matchesAny(str, pipeList)
+    local low = str:lower()
+    for pat in pipeList:gmatch("[^|]+") do
+        if low:find(pat, 1, true) then return true end
+    end
+    return false
+end
+
+for _, root in ipairs(scriptRoots) do
+    pcall(function()
+        for _, d in ipairs(root:GetDescendants()) do
+            if d:IsA("LocalScript") or d:IsA("ModuleScript") then
+                local full = d:GetFullName()
+                if #clientScripts < 250 then
+                    table.insert(clientScripts, {
+                        name = d.Name,
+                        class = d.ClassName,
+                        fullName = full
+                    })
+                end
+                if d:IsA("ModuleScript")
+                    and d:IsDescendantOf(ReplicatedStorage)
+                    and #configPreviews < MAX_CONFIGS
+                    and matchesAny(d.Name, CONFIG_PATTERN)
+                then
+                    local ok, mod = pcall(require, d)
+                    if ok and type(mod) == "table" then
+                        local keys = {}
+                        local kCount = 0
+                        for k, v in pairs(mod) do
+                            kCount = kCount + 1
+                            if kCount > 25 then break end
+                            table.insert(keys, { key = tostring(k), valType = typeof(v) })
+                        end
+                        table.insert(configPreviews, {
+                            fullName = full,
+                            keys = keys,
+                            sampleCount = kCount
+                        })
+                    end
+                end
+                if #decompileCandidates < MAX_DECOMPILE * 2
+                    and (matchesAny(d.Name, DECOMP_PATTERN) or matchesAny(full, DECOMP_PATTERN))
+                then
+                    table.insert(decompileCandidates, d)
+                end
+            end
+        end
+    end)
+end
+
+-- ==============================================================================
+-- 6. Tier B: Targeted Mobile-Safe Decompile
+-- ==============================================================================
+local decompiledScripts = {}
+if ENABLE_DECOMPILE and type(decompile) == "function" then
+    for i = 1, math.min(#decompileCandidates, MAX_DECOMPILE) do
+        local sc = decompileCandidates[i]
+        local ok, src = pcall(decompile, sc)
+        if ok and type(src) == "string" and #src > 0 then
+            table.insert(decompiledScripts, {
+                fullName = sc:GetFullName(),
+                class = sc.ClassName,
+                source = src:sub(1, MAX_DECOMP_CHARS),
+                truncated = (#src > MAX_DECOMP_CHARS)
+            })
+        end
+        task.wait() -- mobile-safe frame yield
+    end
+end
+
+-- ==============================================================================
+-- 7. Scan Workspace for Event Booth / Models (backward-compatible)
+-- ==============================================================================
 local eventWorld = {}
 pcall(function()
     for _, inst in ipairs(workspace:GetChildren()) do
@@ -108,18 +394,123 @@ pcall(function()
     end
 end)
 
--- 4. Stages & Map
+-- ==============================================================================
+-- 8. Stages & Map (backward-compatible)
+-- ==============================================================================
 local rootStages = (workspace:FindFirstChild("Game") and workspace.Game:FindFirstChild("Stages"))
     or workspace:FindFirstChild("Game")
     or workspace
 
+-- ==============================================================================
+-- 9. Tier C: Optional Burst Remote Traffic Capture (Outbound + Inbound)
+--    Inspired by Cobalt & SimpleSpy v3 dual-direction architecture
+-- ==============================================================================
+local liveTraffic = {}
+if BURST_SECONDS > 0 then
+    local capturing = true
+    local inboundConns = {}
+    local oldNamecall = nil
+    local hasNamecallHook = (type(hookmetamethod) == "function" and type(getnamecallmethod) == "function")
+    local wrapC = (type(newcclosure) == "function") and newcclosure or function(f) return f end
+    local isCaller = (type(checkcaller) == "function") and checkcaller or function() return false end
+    local getCaller = (type(getcallingscript) == "function") and getcallingscript or function() return nil end
+
+    local function pushLog(entry)
+        if not capturing or #liveTraffic >= MAX_TRAFFIC_LOGS then return end
+        entry.t = math.floor(os.clock() * 1000) / 1000
+        table.insert(liveTraffic, entry)
+    end
+
+    -- Outbound: __namecall hook for FireServer / InvokeServer
+    if hasNamecallHook then
+        pcall(function()
+            oldNamecall = hookmetamethod(game, "__namecall", wrapC(function(self, ...)
+                if capturing and not isCaller() then
+                    local method = getnamecallmethod()
+                    if method == "FireServer" or method == "InvokeServer" then
+                        if typeof(self) == "Instance"
+                            and (self:IsA("RemoteEvent") or self:IsA("UnreliableRemoteEvent") or self:IsA("RemoteFunction"))
+                        then
+                            local args = { ... }
+                            local serArgs = {}
+                            for idx = 1, math.min(#args, 12) do
+                                serArgs[idx] = serializeValue(args[idx], 0)
+                            end
+                            local okFn, fn = pcall(self.GetFullName, self)
+                            local callerScript = nil
+                            pcall(function()
+                                local cs = getCaller()
+                                if cs then callerScript = cs:GetFullName() end
+                            end)
+                            pushLog({
+                                dir = "OUT",
+                                method = method,
+                                class = self.ClassName,
+                                remote = okFn and fn or self.Name,
+                                caller = callerScript,
+                                args = serArgs
+                            })
+                        end
+                    end
+                end
+                return oldNamecall(self, ...)
+            end))
+        end)
+    end
+
+    -- Inbound: passive OnClientEvent listeners on discovered RemoteEvents
+    for _, rem in ipairs(hookableEvents) do
+        pcall(function()
+            local conn = rem.OnClientEvent:Connect(function(...)
+                if not capturing then return end
+                local args = { ... }
+                local serArgs = {}
+                for idx = 1, math.min(#args, 12) do
+                    serArgs[idx] = serializeValue(args[idx], 0)
+                end
+                local okFn, fn = pcall(rem.GetFullName, rem)
+                pushLog({
+                    dir = "IN",
+                    method = "OnClientEvent",
+                    class = rem.ClassName,
+                    remote = okFn and fn or rem.Name,
+                    args = serArgs
+                })
+            end)
+            table.insert(inboundConns, conn)
+        end)
+    end
+
+    notify("AutoDump Burst", string.format("🎯 กำลังดักจับ Remote สด %.0f วิ — ลองกดขุด/ขาย/ตกปลา...", BURST_SECONDS), BURST_SECONDS)
+    task.wait(BURST_SECONDS)
+    capturing = false
+
+    -- Clean up inbound listeners & restore __namecall
+    for _, c in ipairs(inboundConns) do
+        pcall(function() c:Disconnect() end)
+    end
+    if oldNamecall and type(hookmetamethod) == "function" then
+        pcall(function() hookmetamethod(game, "__namecall", oldNamecall) end)
+    end
+end
+
+-- ==============================================================================
+-- 10. Send Payload to LiveBridge HTTP Relay
+-- ==============================================================================
 local dumpPayload = {
+    schemaVersion = "2.5-sharp",
     timestamp = os.time(),
     placeId = game.PlaceId,
     gameId = game.GameId,
     playerName = plr and plr.Name or "Unknown",
+    playerSnapshot = playerSnapshot,
     eventGuis = eventGuis,
     remotes = remotesList,
+    interactables = interactables,
+    clientScripts = clientScripts,
+    configPreviews = configPreviews,
+    decompiledScripts = decompiledScripts,
+    liveTraffic = liveTraffic,
     eventWorld = eventWorld,
     stages = serialize(rootStages, 1, 4)
 }
@@ -143,7 +534,11 @@ for _, host in ipairs(candidateHosts) do
         Body = jsonBody
     })
     if ok and res and res.StatusCode == 200 then
-        notify("AutoDump Success", "✅ ดัมป์ข้อมูลส่งเข้า AI สำเร็จแล้ว! (" .. host .. ")")
+        local summary = string.format(
+            "✅ ส่งเข้า AI แล้ว! (%s)\nRemotes:%d | Prompts:%d | Scripts:%d | Traffic:%d",
+            host, #remotesList, #interactables, #decompiledScripts, #liveTraffic
+        )
+        notify("AutoDump v2.5 Success", summary, 8)
         sent = true
         break
     end

@@ -51,6 +51,10 @@ local GAMES = {
         name = "+1 Skipping Stones!",
         file = "games/skippingstones.lua",
     },
+    [112090289664622] = {
+        name = "SUWANA [BETA]",
+        file = "games/suwana.lua",
+    },
 }
 
 -- Detect active game
