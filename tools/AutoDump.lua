@@ -510,10 +510,16 @@ local function sanitizeForJson(val, depth, seen)
             return tostring(val)
         end
         return val
-    elseif t == "string" or t == "boolean" or t == "nil" then
+    elseif t == "string" then
+        val = val:gsub("%z", "")
+        if #val > 4000 then
+            return val:sub(1, 4000) .. "..."
+        end
+        return val
+    elseif t == "boolean" or t == "nil" then
         return val
     elseif t == "table" then
-        if depth >= 12 then return "{...}" end
+        if depth >= 8 then return "{...}" end
         seen = seen or {}
         if seen[val] then return "<cycle>" end
         seen[val] = true
@@ -555,8 +561,17 @@ end
 
 local function sendDump(silent)
     dumpPayload.timestamp = os.time()
-    local cleanPayload = sanitizeForJson(dumpPayload, 0)
-    local okEnc, jsonBody = pcall(HttpService.JSONEncode, HttpService, cleanPayload)
+    local safePayload = {}
+    for k, v in pairs(dumpPayload) do
+        local cleanV = sanitizeForJson(v, 0)
+        local okTest, testErr = pcall(HttpService.JSONEncode, HttpService, cleanV)
+        if okTest then
+            safePayload[k] = cleanV
+        else
+            safePayload[k] = { __encodeError = tostring(testErr) }
+        end
+    end
+    local okEnc, jsonBody = pcall(HttpService.JSONEncode, HttpService, safePayload)
     if not okEnc or type(jsonBody) ~= "string" then
         if not silent then
             notify("AutoDump Error", "❌ JSONEncode ล้มเหลว: " .. tostring(jsonBody), 8)
