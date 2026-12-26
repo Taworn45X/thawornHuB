@@ -187,8 +187,59 @@ local function setHorseThrottle(on)
     end
 end
 
-local function dismountHorse()
+local lastHorseFailT = 0
+
+local function stopHorseMotion()
+    local h = hum()
+    local seat = h and h.SeatPart
+    if seat and seat:IsA("VehicleSeat") then
+        pcall(function()
+            seat.ThrottleFloat = 0
+            seat.SteerFloat = 0
+        end)
+    end
     setHorseThrottle(false)
+end
+
+local function steerHorseToward(targetPos)
+    local h = hum()
+    local seat = h and h.SeatPart
+    if not seat then return false end
+    local flatDir = Vector3.new(targetPos.X - seat.Position.X, 0, targetPos.Z - seat.Position.Z)
+    if flatDir.Magnitude < 1.5 then return false end
+    local unitDir = flatDir.Unit
+
+    if seat:IsA("VehicleSeat") then
+        local look = Vector3.new(seat.CFrame.LookVector.X, 0, seat.CFrame.LookVector.Z)
+        local steer = 0
+        if look.Magnitude > 0.05 then
+            local crossY = look.Unit:Cross(unitDir).Y
+            steer = math.clamp(-crossY * 2.2, -1, 1)
+        end
+        pcall(function()
+            seat.ThrottleFloat = 1
+            seat.SteerFloat = steer
+        end)
+    end
+
+    -- หันหัวม้าให้ตรง waypoint แบบนุ่มนวลสำหรับม้าแบบ custom rig
+    pcall(function()
+        local root = seat.Parent and seat.Parent:IsA("Model") and seat.Parent.PrimaryPart or seat
+        if root and flatDir.Magnitude > 4 then
+            local cur = root.CFrame.Position
+            local lookPt = Vector3.new(targetPos.X, cur.Y, targetPos.Z)
+            if (lookPt - cur).Magnitude > 0.5 then
+                root.CFrame = root.CFrame:Lerp(CFrame.lookAt(cur, lookPt), 0.25)
+            end
+        end
+    end)
+
+    setHorseThrottle(true)
+    return true
+end
+
+local function dismountHorse()
+    stopHorseMotion()
     if not isSeated() then return end
     if R.HorseDismount then
         pcall(function() R.HorseDismount:FireServer() end)
@@ -198,11 +249,34 @@ local function dismountHorse()
         h.Sit = false
         h.Jump = true
     end
-    task.wait(0.25)
+    local t0 = tick()
+    while alive and isSeated() and (tick() - t0) < 1.0 do
+        task.wait(0.08)
+    end
+end
+
+local function clickHorseButtonInGui()
+    local pg = lp:FindFirstChild("PlayerGui")
+    if not pg or type(firesignal) ~= "function" then return false end
+    for _, inst in ipairs(pg:GetDescendants()) do
+        if inst:IsA("GuiButton") and inst.Visible then
+            local nl = tostring(inst.Name or ""):lower()
+            local txt = (inst:IsA("TextButton") and tostring(inst.Text or "")) or ""
+            local tx = txt:lower()
+            if nl:find("horse") or nl:find("ม้า") or tx:find("เรียกม้า") or tx:find("horse") then
+                pcall(firesignal, inst.Activated)
+                pcall(firesignal, inst.MouseButton1Click)
+                return true
+            end
+        end
+    end
+    return false
 end
 
 local function trySummonHorse()
     if not Cfg.AutoHorse or isSeated() then return isSeated() end
+    if (tick() - lastHorseFailT) < 30 then return false end
+
     if VIM then
         pcall(function()
             VIM:SendKeyEvent(true, Enum.KeyCode.H, false, game)
@@ -211,11 +285,24 @@ local function trySummonHorse()
         end)
     end
     local t0 = tick()
-    while alive and (tick() - t0) < 0.9 do
+    while alive and (tick() - t0) < 0.35 do
+        if isSeated() then return true end
+        task.wait(0.08)
+    end
+
+    -- Fallback สำหรับ MuMu / Android: กดปุ่ม "เรียกม้า" ใน PlayerGui
+    if not isSeated() then
+        clickHorseButtonInGui()
+    end
+
+    local t1 = tick()
+    while alive and (tick() - t1) < 0.9 do
         if isSeated() then return true end
         task.wait(0.1)
     end
-    return isSeated()
+
+    lastHorseFailT = tick()
+    return false
 end
 
 local function walkPathTo(pos, stopDist, timeout)
@@ -266,7 +353,7 @@ local function walkPathTo(pos, stopDist, timeout)
         if #wps < 2 then
             local lastPos = r.Position
             local segT = tick()
-            h:MoveTo(goal)
+            if isSeated() then steerHorseToward(goal) else h:MoveTo(goal) end
             while alive and not Move.cancel and (tick() - segT) < 1.2 do
                 r, h = hrp(), hum()
                 if not r or not h then break end
@@ -274,20 +361,28 @@ local function walkPathTo(pos, stopDist, timeout)
                     if isSeated() or usedHorse then dismountHorse() end
                     return true
                 end
-                task.wait(0.15)
+                if isSeated() then steerHorseToward(goal) end
+                task.wait(0.12)
             end
             r = hrp()
             if r and flatDist(r.Position, lastPos) < 1.5 then
                 stuckCount = stuckCount + 1
-                if isSeated() and R.HorseJump then
-                    pcall(function() R.HorseJump:FireServer() end)
+                if isSeated() and stuckCount >= 2 then
+                    setStatus("ม้าติดสิ่งกีดขวาง — ลงม้าเดินต่อเอง")
+                    dismountHorse()
+                    usedHorse = false
+                    stuckCount = 0
                 else
-                    h.Jump = true
+                    if isSeated() and R.HorseJump then
+                        pcall(function() R.HorseJump:FireServer() end)
+                    else
+                        h.Jump = true
+                    end
+                    local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
+                    if isSeated() then steerHorseToward(r.Position + side) else h:MoveTo(r.Position + side) end
+                    task.wait(0.45)
+                    if stuckCount >= 3 then break end
                 end
-                local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
-                h:MoveTo(r.Position + side)
-                task.wait(0.45)
-                if stuckCount >= 3 then break end
             else
                 stuckCount = 0
             end
@@ -312,7 +407,7 @@ local function walkPathTo(pos, stopDist, timeout)
                         h.Jump = true
                     end
                 end
-                h:MoveTo(wp.Position)
+                if isSeated() then steerHorseToward(wp.Position) else h:MoveTo(wp.Position) end
 
                 local wpT = tick()
                 while alive and not Move.cancel and (tick() - wpT) < 2.2 do
@@ -325,20 +420,30 @@ local function walkPathTo(pos, stopDist, timeout)
                     if flatDist(r.Position, wp.Position) <= 3.5 then
                         break
                     end
+                    if isSeated() then steerHorseToward(wp.Position) end
                     if (tick() - lastCheckT) >= 1.2 then
                         if flatDist(r.Position, lastCheckPos) < 1.5 then
                             stuckCount = stuckCount + 1
-                            if isSeated() and R.HorseJump then
-                                pcall(function() R.HorseJump:FireServer() end)
+                            if isSeated() and stuckCount >= 2 then
+                                setStatus("ม้าติดสิ่งกีดขวาง — ลงม้าเดินต่อเอง")
+                                dismountHorse()
+                                usedHorse = false
+                                stuckCount = 0
+                                needRecompute = true
+                                break
                             else
-                                h.Jump = true
+                                if isSeated() and R.HorseJump then
+                                    pcall(function() R.HorseJump:FireServer() end)
+                                else
+                                    h.Jump = true
+                                end
+                                local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
+                                if isSeated() then steerHorseToward(r.Position + side) else h:MoveTo(r.Position + side) end
+                                task.wait(0.4)
+                                if stuckCount >= 3 then break end
+                                needRecompute = true
+                                break
                             end
-                            local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
-                            h:MoveTo(r.Position + side)
-                            task.wait(0.4)
-                            if stuckCount >= 3 then break end
-                            needRecompute = true
-                            break
                         else
                             stuckCount = 0
                         end
@@ -393,7 +498,7 @@ local function holdAt(pos, lookAtPos)
     local look = Vector3.new(lookAtPos.X, pos.Y, lookAtPos.Z)
     Move.hold = (look - pos).Magnitude > 0.1 and CFrame.lookAt(pos, look) or CFrame.new(pos)
 end
-local function release() Move.hold = nil; Move.target = nil; Move.cancel = true end
+local function release() Move.hold = nil; Move.target = nil; Move.cancel = true; stopHorseMotion() end
 
 local function pivotPos(o)
     if not o then return nil end
