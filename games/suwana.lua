@@ -1232,7 +1232,7 @@ local function findRareTarget(keywords)
 end
 
 local MONK_KW = {"wanderingmonk", "พระธุดง"}
-local NAGA_KW = {"sacredscripture", "phayanak", "nagaboss", "เศษพญานาค", "เศษนาคราช", "คัมภีร์ศักดิ์สิทธิ์"}
+local NAGA_KW = {"เกล็ดพญานาค", "เกล็ดนาค", "เกล็ด", "nagascale", "naga_scale", "sacredscripture", "phayanak", "nagaboss", "เศษพญานาค", "เศษนาคราช", "คัมภีร์ศักดิ์สิทธิ์", "ถ้ำนาคราช"}
 local rareSkipUntil = setmetatable({}, {__mode = "k"})
 
 local function runRareHunt(modeKey, keywords, label)
