@@ -1,6 +1,6 @@
 --[[
-  thawornHuB · SUWANA  —  สคริปต์ครบระบบสำหรับ [BETA-RELEASE] SUWANA (PlaceId 112090289664622)
-  [อัปเดตพิเศษ: ระบบมินิเกมตกปลา กรอบเขียวขยายเต็ม 100% ครอบคลุมปลาขึ้น/ลงโดนทั้งหมด]
+  thawornHuB · SUWANA v2.0  —  สคริปต์ครบระบบสำหรับ [BETA-RELEASE] SUWANA (PlaceId 112090289664622)
+  [v2.0: Smart WalkPath กันลอย/กันวน · ล่าพระธุดงค์/เศษพญานาค/คัมภีร์ · หลบฟ้าผ่า · Bank HUD · ร้านจอบ · ลอบดักปลา]
 ]]
 
 if _G.__NOVA_SUWANA_STOP then pcall(_G.__NOVA_SUWANA_STOP) end
@@ -9,6 +9,7 @@ if _G.__THAWORN_SUWANA_STOP then pcall(_G.__THAWORN_SUWANA_STOP) end
 local Players, RS, UIS = game:GetService("Players"), game:GetService("RunService"), game:GetService("UserInputService")
 local TweenService, Lighting, HttpS = game:GetService("TweenService"), game:GetService("Lighting"), game:GetService("HttpService")
 local CollectionService, RepStorage = game:GetService("CollectionService"), game:GetService("ReplicatedStorage")
+local PathfindingService = game:GetService("PathfindingService")
 local lp = Players.LocalPlayer
 
 local conns, alive = {}, true
@@ -21,13 +22,17 @@ local SAVE = "ThawornSuwana.json"
 local Cfg = {
     -- ออโต้ฟาร์ม (เปิดได้ทีละโหมด)
     Mine = false, Wood = false, Rice = false, Sweep = false,
+    HuntMonk = false, HuntNaga = false,
+    MoveMode = "WalkPath",
     Ores = {copper = true, iron = true, gold = true, diamond = true, emerald = true},
     Speed = 60, StandBack = 3.5,
     MineExtra = 0.05, WoodLead = 0.0,
     RiceClaim = true, RiceBuySeeds = true, SeedBuy = 25, RiceHarvest = true, RicePlant = true,
-    -- ขาย / รางวัล
+    -- ขาย / รางวัล / ระบบใหม่
     AutoSell = false, SellEvery = 90,
     AutoDaily = false,
+    DodgeLightning = true, BossAlert = true, BankAlert = true,
+    PickaxeTier = 6,
     -- ตกปลา (เปิด FishBigZone ไว้เริ่มต้น)
     FishReplay = false, FishBigZone = true,
     -- ESP
@@ -46,7 +51,7 @@ end
 pcall(function()
     if isfile and isfile(SAVE) then mergeInto(Cfg, HttpS:JSONDecode(readfile(SAVE))) end
 end)
-Cfg.Mine, Cfg.Wood, Cfg.Rice, Cfg.Sweep, Cfg.FishReplay = false, false, false, false, false
+Cfg.Mine, Cfg.Wood, Cfg.Rice, Cfg.Sweep, Cfg.FishReplay, Cfg.HuntMonk, Cfg.HuntNaga = false, false, false, false, false, false, false
 local saveQ = false
 local function save()
     if saveQ then return end
@@ -58,7 +63,7 @@ local function save()
 end
 
 local Stat = {mined = 0, chopped = 0, planted = 0, harvested = 0, swept = 0, sold = 0, press = 0}
-local State = {status = "พร้อม", money = nil, bag = {}, mode = nil}
+local State = {status = "พร้อม", money = nil, bag = {}, mode = nil, bank = nil, lastRareEvent = "ยังไม่มีเหตุการณ์"}
 
 -- ==========================================
 -- Remotes (ชื่อจากดัม)
@@ -85,6 +90,21 @@ local function loadRemotes()
     R.BagSync    = rem("ThaiBag", "Remotes", "Sync")
     R.FishAct    = rem("Fishing", "Remotes", "Action")
     R.FishVis    = rem("Fishing", "Remotes", "Visual")
+    -- v2.0 Remotes จาก LiveBridge AutoDump
+    R.MonkReq      = rem("WanderingMonk", "Remotes", "Request")
+    R.MonkEvt      = rem("WanderingMonk", "Remotes", "Event")
+    R.NagaEvt      = rem("NagaBoss", "Remotes", "Event")
+    R.ScriptureReq = rem("SacredScripture", "Remotes", "Request")
+    R.ScriptureEvt = rem("SacredScripture", "Remotes", "Event")
+    R.GarudaEvt    = rem("GarudaBoss", "Remotes", "Event")
+    R.PretaEvt     = rem("PretaBoss", "Remotes", "Event")
+    R.TigerEvt     = rem("TigerSpiritBoss", "Remotes", "Event")
+    R.StrikeWarn   = rem("WeatherSystem", "Remotes", "StrikeWarning")
+    R.BankState    = rem("ThaiBankRemotes", "BankState")
+    R.SpawnSelect  = rem("SpawnRemotes", "SpawnSelect")
+    R.BuyPickaxe   = rem("GrocerySalesman", "BuyPickaxe")
+    R.TrapAction   = rem("FishingExpansion", "Remotes", "TrapAction")
+    R.FishTrade    = rem("FishBuyer", "Trade")
 end
 loadRemotes()
 
@@ -98,36 +118,156 @@ local notify = function(msg) print("[thawornHuB·SUWANA] " .. tostring(msg)) end
 local function setStatus(s) State.status = s end
 
 -- ==========================================
--- เอนจินเคลื่อนที่: บินคงที่ + ล็อกตำแหน่ง + noclip
+-- เอนจินเคลื่อนที่ v2.0: WalkPath (Pathfinding + กันวน/กันลอย) / GroundGlide / Fly
 -- ==========================================
-local Move = {target = nil, hold = nil}
+local Move = {target = nil, hold = nil, cancel = false}
+local function groundY(x, z, fallbackY)
+    local p = RaycastParams.new()
+    p.FilterType = Enum.RaycastFilterType.Exclude
+    p.FilterDescendantsInstances = {char()}
+    local res = workspace:Raycast(Vector3.new(x, fallbackY + 60, z), Vector3.new(0, -140, 0), p)
+    return res and res.Position.Y or fallbackY
+end
+
 bind(RS.Heartbeat:Connect(function(dt)
     local r = hrp()
     if not r then return end
     if Move.target then
-        local d = Move.target - r.Position
-        local m = d.Magnitude
-        if m > 0.05 then
-            local step = math.min(m, Cfg.Speed * dt)
-            r.CFrame = r.CFrame + d.Unit * step
+        if Cfg.MoveMode == "GroundGlide" then
+            local flat = Vector3.new(Move.target.X - r.Position.X, 0, Move.target.Z - r.Position.Z)
+            local m = flat.Magnitude
+            if m > 0.05 then
+                local step = math.min(m, Cfg.Speed * dt)
+                local nx = r.Position.X + flat.Unit.X * step
+                local nz = r.Position.Z + flat.Unit.Z * step
+                local ny = groundY(nx, nz, r.Position.Y) + 3.0
+                r.CFrame = CFrame.new(nx, ny, nz) * (r.CFrame - r.CFrame.Position)
+            end
+            r.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        elseif Cfg.MoveMode == "Fly" then
+            local d = Move.target - r.Position
+            local m = d.Magnitude
+            if m > 0.05 then
+                local step = math.min(m, Cfg.Speed * dt)
+                r.CFrame = r.CFrame + d.Unit * step
+            end
+            r.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         end
-        r.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-    elseif Move.hold then
+    elseif Move.hold and Cfg.MoveMode ~= "WalkPath" then
         r.CFrame = Move.hold
         r.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         r.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
     end
 end))
 bind(RS.Stepped:Connect(function()
-    if Cfg.Noclip and (Move.target or Move.hold) then
+    if Cfg.Noclip and Cfg.MoveMode ~= "WalkPath" and (Move.target or Move.hold) then
         local c = char()
         if c then for _, p in ipairs(c:GetDescendants()) do if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end end end
     end
 end))
+
+local function walkPathTo(pos, stopDist, timeout)
+    local r, h = hrp(), hum()
+    if not r or not h then return false end
+    stopDist = stopDist or 3.5
+    timeout = timeout or 45
+    local t0 = tick()
+    Move.cancel = false
+
+    local stuckCount = 0
+    while alive and not Move.cancel and (tick() - t0) < timeout do
+        r, h = hrp(), hum()
+        if not r or not h then return false end
+        if (r.Position - pos).Magnitude <= stopDist then return true end
+
+        local path = PathfindingService:CreatePath({
+            AgentRadius = 2.5,
+            AgentHeight = 5,
+            AgentCanJump = true,
+            WaypointSpacing = 6,
+        })
+        local ok = pcall(function() path:ComputeAsync(r.Position, pos) end)
+        local wps = (ok and path.Status == Enum.PathStatus.Success) and path:GetWaypoints() or {}
+
+        if #wps < 2 then
+            -- fallback เดินตรง + ตรวจติด
+            local lastPos = r.Position
+            local segT = tick()
+            h:MoveTo(pos)
+            while alive and not Move.cancel and (tick() - segT) < 1.2 do
+                r, h = hrp(), hum()
+                if not r or not h then return false end
+                if (r.Position - pos).Magnitude <= stopDist then return true end
+                task.wait(0.15)
+            end
+            r = hrp()
+            if r and (r.Position - lastPos).Magnitude < 1.5 then
+                stuckCount = stuckCount + 1
+                h.Jump = true
+                local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
+                h:MoveTo(r.Position + side)
+                task.wait(0.45)
+                if stuckCount >= 3 then return false end
+            else
+                stuckCount = 0
+            end
+        else
+            local lastCheckPos = r.Position
+            local lastCheckT = tick()
+            local needRecompute = false
+            for idx = 2, #wps do
+                if not alive or Move.cancel or (tick() - t0) >= timeout then break end
+                r, h = hrp(), hum()
+                if not r or not h then return false end
+                if (r.Position - pos).Magnitude <= stopDist then return true end
+
+                local wp = wps[idx]
+                if wp.Action == Enum.PathWaypointAction.Jump then h.Jump = true end
+                h:MoveTo(wp.Position)
+
+                local wpT = tick()
+                while alive and not Move.cancel and (tick() - wpT) < 2.2 do
+                    r, h = hrp(), hum()
+                    if not r or not h then return false end
+                    if (r.Position - pos).Magnitude <= stopDist then return true end
+                    if (Vector3.new(r.Position.X, 0, r.Position.Z) - Vector3.new(wp.Position.X, 0, wp.Position.Z)).Magnitude <= 3.5 then
+                        break
+                    end
+                    if (tick() - lastCheckT) >= 1.2 then
+                        if (r.Position - lastCheckPos).Magnitude < 1.5 then
+                            stuckCount = stuckCount + 1
+                            h.Jump = true
+                            local side = r.CFrame.RightVector * ((stuckCount % 2 == 0) and 6 or -6)
+                            h:MoveTo(r.Position + side)
+                            task.wait(0.4)
+                            if stuckCount >= 3 then return false end
+                            needRecompute = true
+                            break
+                        else
+                            stuckCount = 0
+                        end
+                        lastCheckPos = r.Position
+                        lastCheckT = tick()
+                    end
+                    task.wait(0.1)
+                end
+                if needRecompute then break end
+            end
+        end
+    end
+    r = hrp()
+    return r ~= nil and (r.Position - pos).Magnitude <= (stopDist + 1.5)
+end
+
 local function goTo(pos, stop, timeout)
     local r = hrp()
     if not r then return false end
     if Cfg.InstantTP then r.CFrame = CFrame.new(pos); return true end
+    if Cfg.MoveMode == "WalkPath" then
+        Move.hold = nil
+        Move.target = nil
+        return walkPathTo(pos, stop or 3.5, timeout or 45)
+    end
     Move.hold = nil
     Move.target = pos
     local t0 = tick()
@@ -143,18 +283,20 @@ local function goTo(pos, stop, timeout)
     return r ~= nil and (r.Position - pos).Magnitude <= (stop or 1.5) + 1
 end
 local function holdAt(pos, lookAtPos)
+    local r = hrp()
+    if Cfg.MoveMode == "WalkPath" then
+        if r then
+            local look = Vector3.new(lookAtPos.X, r.Position.Y, lookAtPos.Z)
+            if (look - r.Position).Magnitude > 0.1 then
+                r.CFrame = CFrame.lookAt(r.Position, look)
+            end
+        end
+        return
+    end
     local look = Vector3.new(lookAtPos.X, pos.Y, lookAtPos.Z)
     Move.hold = (look - pos).Magnitude > 0.1 and CFrame.lookAt(pos, look) or CFrame.new(pos)
 end
-local function release() Move.hold = nil; Move.target = nil end
-
-local function groundY(x, z, fallbackY)
-    local p = RaycastParams.new()
-    p.FilterType = Enum.RaycastFilterType.Exclude
-    p.FilterDescendantsInstances = {char()}
-    local res = workspace:Raycast(Vector3.new(x, fallbackY + 60, z), Vector3.new(0, -140, 0), p)
-    return res and res.Position.Y or fallbackY
-end
+local function release() Move.hold = nil; Move.target = nil; Move.cancel = true end
 
 local function pivotPos(o)
     if not o then return nil end
@@ -495,10 +637,142 @@ local function sweepOnce()
 end
 
 -- ==========================================
+-- ระบบ v2.0: ล่าพระธุดงค์ · เศษพญานาค/คัมภีร์ · บอส · หลบฟ้าผ่า · Bank HUD
+-- ==========================================
+local function triggerPrompt(pr)
+    if not pr then return false end
+    if type(fireproximityprompt) == "function" then
+        local ok = pcall(fireproximityprompt, pr)
+        if ok then return true end
+    end
+    return false
+end
+
+local function findRareTarget(keywords)
+    local r = hrp()
+    if not r then return nil end
+    local best, bestD = nil, math.huge
+    local function matches(str)
+        local low = tostring(str or ""):lower()
+        for _, kw in ipairs(keywords) do
+            if low:find(kw, 1, true) then return true end
+        end
+        return false
+    end
+    for _, inst in ipairs(workspace:GetDescendants()) do
+        if inst:IsA("ProximityPrompt") and inst.Enabled then
+            local blob = inst.Name .. " " .. inst.ObjectText .. " " .. inst.ActionText .. " " .. (inst.Parent and inst.Parent.Name or "")
+            if matches(blob) then
+                local pos = pivotPos(inst.Parent)
+                if pos then
+                    local d = (pos - r.Position).Magnitude
+                    if d < bestD then
+                        bestD = d
+                        best = {pos = pos, prompt = inst, name = inst.ObjectText ~= "" and inst.ObjectText or inst.Name, dist = d}
+                    end
+                end
+            end
+        elseif inst:IsA("Model") and matches(inst.Name) and inst ~= char() then
+            local pos = pivotPos(inst)
+            if pos then
+                local d = (pos - r.Position).Magnitude
+                if d < bestD then
+                    bestD = d
+                    best = {pos = pos, prompt = inst:FindFirstChildWhichIsA("ProximityPrompt", true), name = inst.Name, dist = d}
+                end
+            end
+        end
+    end
+    return best
+end
+
+local MONK_KW = {"monk", "ธุดง", "พระ"}
+local NAGA_KW = {"phayanak", "naga", "พญานาค", "นาคราช", "scripture", "คัมภีร์", "frag", "shard", "เศษ"}
+
+local function monkOnce()
+    setStatus("กำลังค้นหาพระธุดงค์...")
+    local t = findRareTarget(MONK_KW)
+    if not t then
+        setStatus("ยังไม่พบพระธุดงค์ในแมพ (รอสแกนซ้ำ)")
+        task.wait(2.5)
+        return
+    end
+    setStatus(string.format("กำลังไปหา %s (%.0f หน่วย)", t.name, t.dist))
+    local ok = goTo(t.pos, 4.5, 45)
+    if ok and t.prompt then
+        triggerPrompt(t.prompt)
+        setStatus("พบและกดคุยกับ " .. t.name .. " แล้ว")
+        task.wait(2)
+    end
+end
+
+local function nagaOnce()
+    setStatus("กำลังค้นหาเศษพญานาค / คัมภีร์...")
+    local t = findRareTarget(NAGA_KW)
+    if not t then
+        setStatus("ยังไม่พบเศษพญานาค / คัมภีร์ (รอสแกนซ้ำ)")
+        task.wait(2.5)
+        return
+    end
+    setStatus(string.format("กำลังไปเก็บ %s (%.0f หน่วย)", t.name, t.dist))
+    local ok = goTo(t.pos, 4.0, 45)
+    if ok and t.prompt then
+        triggerPrompt(t.prompt)
+        setStatus("พบและโต้ตอบกับ " .. t.name .. " แล้ว")
+        task.wait(2)
+    end
+end
+
+-- Event Listeners: Auto Dodge Lightning, Bank State, Boss/Rare Alerts
+if R.StrikeWarn and R.StrikeWarn:IsA("RemoteEvent") then
+    bind(R.StrikeWarn.OnClientEvent:Connect(function(pos, delaySec)
+        if not Cfg.DodgeLightning or typeof(pos) ~= "Vector3" then return end
+        local r, h = hrp(), hum()
+        if not r or not h then return end
+        local d = (Vector3.new(r.Position.X, 0, r.Position.Z) - Vector3.new(pos.X, 0, pos.Z)).Magnitude
+        if d <= 22 then
+            local away = (Vector3.new(r.Position.X - pos.X, 0, r.Position.Z - pos.Z))
+            away = away.Magnitude > 0.1 and away.Unit or Vector3.new(1, 0, 0)
+            local safePos = r.Position + away * 24
+            h:MoveTo(safePos)
+            notify(string.format("⚡ หลบฟ้าผ่า! (%.1f หน่วย)", d))
+        end
+    end))
+end
+
+local lastVaultOpen = false
+if R.BankState and R.BankState:IsA("RemoteEvent") then
+    bind(R.BankState.OnClientEvent:Connect(function(data)
+        if type(data) ~= "table" then return end
+        State.bank = data
+        if Cfg.BankAlert and data.vaultOpen == true and not lastVaultOpen then
+            notify("🏦 ธนาคาร: ห้องนิรภัยเปิดแล้ว!")
+        end
+        lastVaultOpen = (data.vaultOpen == true)
+    end))
+end
+
+local function hookRareAlert(remoteObj, label)
+    if remoteObj and remoteObj:IsA("RemoteEvent") then
+        bind(remoteObj.OnClientEvent:Connect(function(a)
+            local msg = label .. ": " .. tostring(a or "อัปเดต")
+            State.lastRareEvent = msg
+            if Cfg.BossAlert then notify("🔔 " .. msg) end
+        end))
+    end
+end
+hookRareAlert(R.MonkEvt, "พระธุดงค์")
+hookRareAlert(R.NagaEvt, "บอสพญานาคราช")
+hookRareAlert(R.ScriptureEvt, "คัมภีร์ศักดิ์สิทธิ์")
+hookRareAlert(R.GarudaEvt, "บอสครุฑ")
+hookRareAlert(R.PretaEvt, "บอสเปรต")
+hookRareAlert(R.TigerEvt, "บอสเสือสมิง")
+
+-- ==========================================
 -- ตัวรันโหมด
 -- ==========================================
-local ModeFns = {Mine = mineOnce, Wood = woodOnce, Rice = riceOnce, Sweep = sweepOnce}
-local ModeNames = {"Mine", "Wood", "Rice", "Sweep"}
+local ModeFns = {Mine = mineOnce, Wood = woodOnce, Rice = riceOnce, Sweep = sweepOnce, HuntMonk = monkOnce, HuntNaga = nagaOnce}
+local ModeNames = {"Mine", "Wood", "Rice", "Sweep", "HuntMonk", "HuntNaga"}
 local painters = {}
 local function setMode(name, on)
     for _, m in ipairs(ModeNames) do
@@ -865,7 +1139,7 @@ _G.__THAWORN_SUWANA_STOP = function()
     pcall(function() RS:UnbindFromRenderStep("ThawornSuwanaFOV") end)
     pcall(function() RS:UnbindFromRenderStep("ThawornSuwanaFishZone") end)
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-    Cfg.Mine, Cfg.Wood, Cfg.Rice, Cfg.Sweep, Cfg.FishReplay = false, false, false, false, false
+    Cfg.Mine, Cfg.Wood, Cfg.Rice, Cfg.Sweep, Cfg.FishReplay, Cfg.HuntMonk, Cfg.HuntNaga = false, false, false, false, false, false, false
     Fish.recording = false
     Cfg.FishBigZone = false
     pcall(function() if workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView = origFOV end end)
@@ -1094,10 +1368,11 @@ modeToggle(farm, "ออโต้ตัดไม้", "Wood", "ตัดต้�
 modeToggle(farm, "ออโต้นาข้าว", "Rice", "ซื้อเมล็ด · ปลูก · เกี่ยวข้าว ในแปลงของคุณ")
 modeToggle(farm, "ออโต้กวาดลานวัด", "Sweep", "กวาดตามจุด SweepPrompt ที่วัด")
 farm.section("การเคลื่อนที่")
-farm.slider("ความเร็วบิน (ระหว่างจุด)", "Speed", 20, 200, 5, px)
+farm.choice("โหมดการเดิน", "MoveMode", {"WalkPath", "GroundGlide", "Fly"})
+farm.slider("ความเร็ว (GroundGlide / Fly)", "Speed", 20, 200, 5, px)
 farm.slider("ยืนห่างจากเป้าหมาย", "StandBack", 2, 6, 0.5)
-farm.toggle("Noclip ตอนบิน", Cfg, "Noclip", nil, "ทะลุสิ่งกีดขวางระหว่างเดินทาง")
-farm.toggle("วาร์ปทันที (เสี่ยง)", Cfg, "InstantTP", nil, "ข้ามการบิน เสี่ยงโดนตรวจจับ ปิดไว้ดีกว่า")
+farm.toggle("Noclip (เฉพาะ GroundGlide / Fly)", Cfg, "Noclip", nil, "โหมด WalkPath ไม่ต้องใช้ Noclip")
+farm.toggle("วาร์ปทันที (เสี่ยง)", Cfg, "InstantTP", nil, "ข้ามการเดิน เสี่ยงโดนตรวจจับ ปิดไว้ดีกว่า")
 farm.section("ตัวกรองแร่")
 for _, id in ipairs({"copper", "iron", "gold", "diamond", "emerald"}) do
     local th = {copper = "ทองแดง", iron = "เหล็ก", gold = "ทอง", diamond = "เพชร", emerald = "มรกต"}
@@ -1114,6 +1389,24 @@ ricetab.toggle("ซื้อเมล็ดเองเมื่อหมด", C
 ricetab.slider("จำนวนเมล็ดต่อครั้ง", "SeedBuy", 5, 100, 5)
 ricetab.label(function() return string.format("ในย่าม: เมล็ด %d · ข้าวเปลือก %d · ข้าวสาร %d", State.bag.rice_seed or 0, State.bag.rice_paddy or 0, State.bag.rice_milled or 0) end)
 
+-- ----- แท็บ: ล่าของหายาก / บอส -----
+local rareTab = newTab("ล่าของหายาก / บอส", "!")
+rareTab.section("ตามหาอัตโนมัติ (ใช้ WalkPath ไม่ลอย/ไม่วน)")
+modeToggle(rareTab, "Auto ตามหาพระธุดงค์", "HuntMonk", "สแกนหา WanderingMonk เดินไปกดคุยอัตโนมัติ")
+modeToggle(rareTab, "Auto ตามล่าเศษพญานาค / คัมภีร์", "HuntNaga", "สแกนหา Phayanak / SacredScripture เดินไปเก็บ")
+rareTab.section("แจ้งเตือน & ป้องกัน")
+rareTab.toggle("แจ้งเตือนบอส / พระธุดงค์เกิด", Cfg, "BossAlert", nil, "พญานาค · ครุฑ · เปรต · เสือสมิง · พระธุดงค์ · คัมภีร์")
+rareTab.toggle("หลบฟ้าผ่าอัตโนมัติ", Cfg, "DodgeLightning", nil, "จับสัญญาณ StrikeWarning แล้วขยับหลบทันที")
+rareTab.label(function() return "เหตุการณ์ล่าสุด: " .. tostring(State.lastRareEvent) end)
+rareTab.button("สแกนหาพระธุดงค์ตอนนี้", function()
+    local t = findRareTarget(MONK_KW)
+    notify(t and string.format("พบ %s (ห่าง %.0f หน่วย)", t.name, t.dist) or "ยังไม่พบพระธุดงค์ในแมพ")
+end)
+rareTab.button("สแกนหาเศษพญานาค/คัมภีร์ตอนนี้", function()
+    local t = findRareTarget(NAGA_KW)
+    notify(t and string.format("พบ %s (ห่าง %.0f หน่วย)", t.name, t.dist) or "ยังไม่พบเศษพญานาค/คัมภีร์")
+end)
+
 -- ----- แท็บ: ขาย/รางวัล -----
 local eco = newTab("ขาย / เงิน", "$")
 eco.section("ขายของ")
@@ -1121,6 +1414,21 @@ eco.toggle("ขายอัตโนมัติเป็นรอบ", Cfg, "Au
 eco.slider("ขายทุกกี่วินาที", "SellEvery", 30, 600, 15, function(v) return v .. " วิ" end)
 eco.button("ไปขายของตอนนี้", function() task.spawn(function() pcall(doSell) end) end)
 eco.note("ขายผ่านร้านรับซื้อ (แร่ ไม้ ข้าว ของจากสุสาน) ส่วนปลาขายที่คนรับซื้อปลา", 30)
+eco.section("ร้านอีเต้อด่วน (Remote)")
+eco.slider("ระดับอีเต้อ (Tier)", "PickaxeTier", 1, 6, 1)
+eco.button("ซื้ออีเต้อตอนนี้", function()
+    if R.BuyPickaxe then
+        local ok, res = pcall(function() return R.BuyPickaxe:InvokeServer(Cfg.PickaxeTier) end)
+        notify("ซื้ออีเต้อ Tier " .. Cfg.PickaxeTier .. ": " .. (ok and tostring(res) or "ผิดพลาด"))
+    else notify("ไม่พบ BuyPickaxe Remote") end
+end)
+eco.section("ธนาคาร (Live Status)")
+eco.toggle("แจ้งเตือนเมื่อห้องนิรภัยเปิด", Cfg, "BankAlert")
+eco.label(function()
+    local b = State.bank
+    if not b then return "ธนาคาร: รอข้อมูลจากเซิร์ฟเวอร์..." end
+    return string.format("ธนาคาร: %s | ตู้เปิด: %s | มีทอง: %s", tostring(b.phase), tostring(b.vaultOpen), tostring(b.hasGold))
+end)
 eco.section("รางวัล")
 eco.toggle("รับรางวัลรายวันอัตโนมัติ", Cfg, "AutoDaily", nil, "ส่งคำขอ claimDaily ทุก 10 นาที")
 eco.button("รับรางวัลรายวันตอนนี้", function() task.spawn(function() pcall(claimDaily) end) end)
@@ -1147,10 +1455,21 @@ fishtab.toggle("เล่นซ้ำออโต้", Cfg, "FishReplay", functi
 end, "ยืนที่เดิมกับตอนบันทึก")
 fishtab.button("ล้างข้อมูลที่บันทึก", function() Fish.rec = {}; notify("ล้างแล้ว") end)
 fishtab.button("ดัมโครงสร้าง UI มินิเกม (สำรอง)", function() local ok, n = pcall(dumpFishUI); notify(ok and ("ดัมแล้ว " .. n .. " บรรทัด") or "ผิดพลาด") end)
+fishtab.button("Sync ลอบดักปลา (TrapAction)", function()
+    if R.TrapAction then pcall(function() R.TrapAction:FireServer("Sync") end); notify("ส่ง TrapAction Sync แล้ว")
+    else notify("ไม่พบ TrapAction Remote") end
+end)
 
 -- ----- แท็บ: เทเลพอร์ต -----
 local tp = newTab("ไปจุดต่าง ๆ", "@")
-tp.section("บินไป (ใช้ความเร็วบินที่ตั้งไว้)")
+tp.section("เลือกจุดเกิดด่วน (SpawnSelect)")
+tp.button("ตั้งจุดเกิด: วัด (temple)", function()
+    if R.SpawnSelect then pcall(function() R.SpawnSelect:FireServer("Choose", "temple") end); notify("เลือกจุดเกิด: วัด") end
+end)
+tp.button("ตั้งจุดเกิด: ท่าเรือ (port)", function()
+    if R.SpawnSelect then pcall(function() R.SpawnSelect:FireServer("Choose", "port") end); notify("เลือกจุดเกิด: ท่าเรือ") end
+end)
+tp.section("เดิน / บินไปตามโหมดการเดินที่ตั้งไว้")
 for _, e in ipairs(POIS) do tp.button(e[1], function() flyToPOI(e) end) end
 
 -- ----- แท็บ: ESP -----
@@ -1200,4 +1519,4 @@ bind(UIS.InputBegan:Connect(function(i, gp)
 end))
 win.Size = UDim2.fromOffset(700, 0)
 tween(win, 0.3, {Size = UDim2.fromOffset(700, 460)})
-notify("thawornHuB · SUWANA พร้อมใช้งาน (ระบบมินิเกมตกปลาเปิดอัตโนมัติ)")
+notify("thawornHuB · SUWANA v2.0 พร้อมใช้งาน (WalkPath + ล่าของหายาก + หลบฟ้าผ่า)")
