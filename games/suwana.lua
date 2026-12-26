@@ -823,12 +823,13 @@ end
 local function nodeAlive(n)
     return n and n.Parent and CollectionService:HasTag(n, "MiningOre") and ((n:GetAttribute("HP") or 1) > 0)
 end
+local oreSkipUntil = setmetatable({}, {__mode = "k"})
 local function nearestOre()
     local r = hrp()
     if not r then return nil end
     local best, bd
     for _, n in ipairs(CollectionService:GetTagged("MiningOre")) do
-        if n:IsDescendantOf(workspace) and nodeAlive(n) then
+        if n:IsDescendantOf(workspace) and nodeAlive(n) and not (oreSkipUntil[n] and tick() < oreSkipUntil[n]) then
             local id = n:GetAttribute("OreId")
             if id == nil or Cfg.Ores[id] ~= false then
                 local p = pivotPos(n)
@@ -881,12 +882,16 @@ local function mineOnce()
     away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
     local stand = p + away * Cfg.StandBack + Vector3.new(0, 1.5, 0)
     setStatus("ไปที่แร่ " .. tostring(n:GetAttribute("OreId") or "?"))
-    if not goTo(stand, 1.2, 70, false) or not Cfg.Mine or Move.cancel then release(); return end
+    if not goTo(stand, 1.2, 70, false) or not Cfg.Mine or Move.cancel then
+        if Cfg.Mine and not Move.cancel then oreSkipUntil[n] = tick() + 15 end
+        release()
+        return
+    end
     dismountHorse()
 
     -- เดินชิดก้อนแร่ให้ถึงระยะขุดจริง (กันหยุดห่างเกินไปจาก StandBack + stopDist)
     local closeT = tick()
-    while alive and Cfg.Mine and not Move.cancel and (tick() - closeT) < 2.0 do
+    while alive and Cfg.Mine and not Move.cancel and (tick() - closeT) < 2.5 do
         local rr, hh = hrp(), hum()
         if not rr or not hh then break end
         if flatDist(rr.Position, p) <= 5.5 then
@@ -897,15 +902,34 @@ local function mineOnce()
         task.wait(0.1)
     end
 
+    local rrNow = hrp()
+    if not rrNow or flatDist(rrNow.Position, p) > 8.0 then
+        oreSkipUntil[n] = tick() + 15
+        setStatus("เข้าไม่ถึงก้อนแร่ — ข้ามไปก้อนถัดไป")
+        release()
+        return
+    end
+
     -- ถืออีเต้อซ้ำหลังลงม้า (กันเกมเก็บเครื่องมือตอนขึ้นม้า)
     local pick = equip(isPick)
     local t0 = tick()
-    while alive and Cfg.Mine and not Move.cancel and nodeAlive(n) and tick() - t0 < 30 do
+    local lastHP = n:GetAttribute("HP")
+    local lastHPT = tick()
+    while alive and Cfg.Mine and not Move.cancel and nodeAlive(n) and tick() - t0 < 25 do
+        local curHP = n:GetAttribute("HP")
+        if curHP ~= lastHP then
+            lastHP = curHP
+            lastHPT = tick()
+        elseif (tick() - lastHPT) >= 4.5 then
+            oreSkipUntil[n] = tick() + 15
+            setStatus("HP แร่ไม่ลด — ข้ามไปก้อนถัดไป")
+            break
+        end
         if not pick or pick.Parent ~= char() then
             pick = equip(isPick)
         end
         holdAt(stand, p)
-        setStatus("ขุดแร่ " .. tostring(n:GetAttribute("OreId") or "?") .. "  HP " .. tostring(n:GetAttribute("HP") or "?"))
+        setStatus("ขุดแร่ " .. tostring(n:GetAttribute("OreId") or "?") .. "  HP " .. tostring(curHP or "?"))
         pcall(function() R.Swing:FireServer(n) end)
         if pick then pcall(function() pick:Activate() end) end
         task.wait(mineTimeOf(n) + Cfg.MineExtra + 0.03)
