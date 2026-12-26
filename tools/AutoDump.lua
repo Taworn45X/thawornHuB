@@ -30,7 +30,7 @@ local BURST_SECONDS    = tonumber(_G.AUTODUMP_BURST_SECONDS) or 0
 local CONTINUOUS       = (_G.AUTODUMP_CONTINUOUS == true) or (BURST_SECONDS < 0)
 local CAPTURE_ALL      = (_G.AUTODUMP_CAPTURE_ALL == true)
 local FLUSH_INTERVAL   = tonumber(_G.AUTODUMP_FLUSH_INTERVAL) or 5
-local ENABLE_DECOMPILE = (_G.AUTODUMP_DECOMPILE ~= false)
+local ENABLE_DECOMPILE = (_G.AUTODUMP_DECOMPILE == true)
 local MAX_TRAFFIC_LOGS = tonumber(_G.AUTODUMP_MAX_LOGS) or 500
 local MAX_INTERACT     = 150
 local MAX_CONFIGS      = 20
@@ -186,53 +186,62 @@ if plr and plr:FindFirstChild("PlayerGui") then
 end
 
 -- ==============================================================================
--- 2. Scan Remotes (ReplicatedStorage + Workspace + ReplicatedFirst)
+-- 2. Scan Remotes (ReplicatedStorage + ReplicatedFirst) & Single-Pass Workspace
+--    Collects remotes + ProximityPrompt/ClickDetector in one yielding pass
 -- ==============================================================================
 local remotesList = {}
 local hookableEvents = {}
 local remoteSeen = {}
+local interactables = {}
+
+local function recordRemote(d)
+    local full = d:GetFullName()
+    if remoteSeen[full] then return end
+    remoteSeen[full] = true
+    table.insert(remotesList, {
+        name = d.Name,
+        class = d.ClassName,
+        parent = d.Parent and d.Parent.Name or "",
+        fullName = full
+    })
+    if (d:IsA("RemoteEvent") or d:IsA("UnreliableRemoteEvent")) and #hookableEvents < MAX_REMOTES_HOOK then
+        table.insert(hookableEvents, d)
+    end
+end
+
+local function isRemoteOrModule(d)
+    return d:IsA("RemoteEvent")
+        or d:IsA("UnreliableRemoteEvent")
+        or d:IsA("RemoteFunction")
+        or d:IsA("BindableEvent")
+        or d:IsA("BindableFunction")
+        or d:IsA("ModuleScript")
+end
 
 local function scanRemotesIn(root)
     if not root then return end
     pcall(function()
-        for _, d in ipairs(root:GetDescendants()) do
-            if d:IsA("RemoteEvent")
-                or d:IsA("UnreliableRemoteEvent")
-                or d:IsA("RemoteFunction")
-                or d:IsA("BindableEvent")
-                or d:IsA("BindableFunction")
-                or d:IsA("ModuleScript")
-            then
-                local full = d:GetFullName()
-                if not remoteSeen[full] then
-                    remoteSeen[full] = true
-                    table.insert(remotesList, {
-                        name = d.Name,
-                        class = d.ClassName,
-                        parent = d.Parent and d.Parent.Name or "",
-                        fullName = full
-                    })
-                    if (d:IsA("RemoteEvent") or d:IsA("UnreliableRemoteEvent")) and #hookableEvents < MAX_REMOTES_HOOK then
-                        table.insert(hookableEvents, d)
-                    end
-                end
+        local desc = root:GetDescendants()
+        for i = 1, #desc do
+            local d = desc[i]
+            if isRemoteOrModule(d) then
+                recordRemote(d)
             end
+            if i % 1000 == 0 then task.wait() end
         end
     end)
 end
 
 scanRemotesIn(ReplicatedStorage)
-scanRemotesIn(workspace)
 scanRemotesIn(ReplicatedFirst)
 
--- ==============================================================================
--- 3. Scan Workspace Interactables (ProximityPrompt & ClickDetector)
--- ==============================================================================
-local interactables = {}
 pcall(function()
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if #interactables >= MAX_INTERACT then break end
-        if d:IsA("ProximityPrompt") then
+    local desc = workspace:GetDescendants()
+    for i = 1, #desc do
+        local d = desc[i]
+        if isRemoteOrModule(d) then
+            recordRemote(d)
+        elseif #interactables < MAX_INTERACT and d:IsA("ProximityPrompt") then
             table.insert(interactables, {
                 class = "ProximityPrompt",
                 name = d.Name,
@@ -244,7 +253,7 @@ pcall(function()
                 enabled = d.Enabled,
                 pos = safeGetPos(d)
             })
-        elseif d:IsA("ClickDetector") then
+        elseif #interactables < MAX_INTERACT and d:IsA("ClickDetector") then
             table.insert(interactables, {
                 class = "ClickDetector",
                 name = d.Name,
@@ -253,6 +262,7 @@ pcall(function()
                 pos = safeGetPos(d)
             })
         end
+        if i % 1000 == 0 then task.wait() end
     end
 end)
 
@@ -321,7 +331,9 @@ end
 
 for _, root in ipairs(scriptRoots) do
     pcall(function()
-        for _, d in ipairs(root:GetDescendants()) do
+        local desc = root:GetDescendants()
+        for i = 1, #desc do
+            local d = desc[i]
             if d:IsA("LocalScript") or d:IsA("ModuleScript") then
                 local full = d:GetFullName()
                 if #clientScripts < 250 then
@@ -331,33 +343,14 @@ for _, root in ipairs(scriptRoots) do
                         fullName = full
                     })
                 end
-                if d:IsA("ModuleScript")
-                    and d:IsDescendantOf(ReplicatedStorage)
-                    and #configPreviews < MAX_CONFIGS
-                    and matchesAny(d.Name, CONFIG_PATTERN)
-                then
-                    local ok, mod = pcall(require, d)
-                    if ok and type(mod) == "table" then
-                        local keys = {}
-                        local kCount = 0
-                        for k, v in pairs(mod) do
-                            kCount = kCount + 1
-                            if kCount > 25 then break end
-                            table.insert(keys, { key = tostring(k), valType = typeof(v) })
-                        end
-                        table.insert(configPreviews, {
-                            fullName = full,
-                            keys = keys,
-                            sampleCount = kCount
-                        })
-                    end
-                end
-                if #decompileCandidates < MAX_DECOMPILE * 2
+                if ENABLE_DECOMPILE
+                    and #decompileCandidates < MAX_DECOMPILE * 2
                     and (matchesAny(d.Name, DECOMP_PATTERN) or matchesAny(full, DECOMP_PATTERN))
                 then
                     table.insert(decompileCandidates, d)
                 end
             end
+            if i % 1000 == 0 then task.wait() end
         end
     end)
 end
@@ -442,32 +435,68 @@ local candidateHosts = {
 }
 local activeHost = nil
 
-local function sendDump(silent)
-    dumpPayload.timestamp = os.time()
-    local jsonBody = HttpService:JSONEncode(dumpPayload)
-    local hosts = activeHost and { activeHost } or candidateHosts
-    for _, host in ipairs(hosts) do
+local function findActiveHost()
+    local lastErr = "no_response"
+    for _, host in ipairs(candidateHosts) do
         local ok, res = pcall(httpRequest, {
-            Url = string.format("http://%s:34872/api/dump", host),
-            Method = "POST",
-            Headers = { ["Content-Type"] = "application/json" },
-            Body = jsonBody
+            Url = string.format("http://%s:34872/health", host),
+            Method = "GET"
         })
         if ok and res and res.StatusCode == 200 then
             activeHost = host
-            if not silent then
-                local summary = string.format(
-                    "✅ ส่งเข้า AI แล้ว! (%s)\nRemotes:%d | Prompts:%d | Scripts:%d | Traffic:%d",
-                    host, #remotesList, #interactables, #decompiledScripts, #liveTraffic
-                )
-                notify("AutoDump v2.5 Success", summary, 8)
-            end
-            return true
+            return host, nil
+        end
+        if not ok then
+            lastErr = tostring(res)
+        elseif res then
+            lastErr = "HTTP " .. tostring(res.StatusCode or "?")
         end
     end
-    if not silent then
-        notify("AutoDump Failed", "❌ ไม่สามารถส่งข้อมูลหา AI ได้ (เช็ค Wi-Fi หรือ server.py)")
+    return nil, lastErr
+end
+
+local function sendDump(silent)
+    dumpPayload.timestamp = os.time()
+    local okEnc, jsonBody = pcall(HttpService.JSONEncode, HttpService, dumpPayload)
+    if not okEnc or type(jsonBody) ~= "string" then
+        if not silent then
+            notify("AutoDump Error", "❌ JSONEncode ล้มเหลว: " .. tostring(jsonBody), 8)
+        end
+        return false
     end
+
+    if not activeHost then
+        local found, err = findActiveHost()
+        if not found then
+            if not silent then
+                notify("AutoDump Failed", "❌ เชื่อมต่อ Bridge ไม่ได้ (" .. tostring(err):sub(1, 80) .. ")", 8)
+            end
+            return false
+        end
+    end
+
+    local ok, res = pcall(httpRequest, {
+        Url = string.format("http://%s:34872/api/dump", activeHost),
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = jsonBody
+    })
+    if ok and res and res.StatusCode == 200 then
+        if not silent then
+            local summary = string.format(
+                "✅ ส่งเข้า AI แล้ว! (%s)\nRemotes:%d | Prompts:%d | Scripts:%d | Traffic:%d",
+                activeHost, #remotesList, #interactables, #clientScripts, #liveTraffic
+            )
+            notify("AutoDump v2.5 Success", summary, 8)
+        end
+        return true
+    end
+
+    local errMsg = ok and ("HTTP " .. tostring(res and res.StatusCode or "?")) or tostring(res)
+    if not silent then
+        notify("AutoDump Failed", "❌ ส่ง dump ไม่สำเร็จ (" .. errMsg:sub(1, 80) .. ")", 8)
+    end
+    activeHost = nil
     return false
 end
 
