@@ -184,7 +184,16 @@ end
 
 local function isSeated()
     local h = hum()
-    return h ~= nil and (h.Sit or h.SeatPart ~= nil)
+    if h and (h.Sit or h.SeatPart ~= nil) then return true end
+    local c = char()
+    if c then
+        local ph = c:GetAttribute("HorseMountPhase")
+        if ph == "Mount" or ph == "Riding" then return true end
+    end
+    for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
+        if hm:GetAttribute("RiderUserId") == lp.UserId then return true end
+    end
+    return false
 end
 
 local function setHorseThrottle(on)
@@ -195,6 +204,49 @@ end
 
 local lastHorseFailT = 0
 local sprintHeld = false
+local horseControls, origGetMoveVector, horseDesiredDir = nil, nil, nil
+
+local function ensureHorseControlsHook()
+    if origGetMoveVector then return true end
+    local ok, ctrl = pcall(function()
+        local ps = lp:FindFirstChild("PlayerScripts")
+        if not ps then return nil end
+        local pm = ps:FindFirstChild("PlayerModule") or ps:WaitForChild("PlayerModule", 3)
+        return pm and require(pm):GetControls() or nil
+    end)
+    if ok and ctrl and type(ctrl.GetMoveVector) == "function" then
+        horseControls = ctrl
+        origGetMoveVector = ctrl.GetMoveVector
+        ctrl.GetMoveVector = function(self, ...)
+            if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
+                local cam = workspace.CurrentCamera
+                if cam then
+                    local cf = cam.CFrame
+                    local look = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
+                    local right = Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z)
+                    if look.Magnitude > 0.01 and right.Magnitude > 0.01 then
+                        local uLook, uRight = look.Unit, right.Unit
+                        local x = horseDesiredDir:Dot(uRight)
+                        local z = -horseDesiredDir:Dot(uLook)
+                        return Vector3.new(x, 0, z)
+                    end
+                end
+            end
+            return origGetMoveVector(self, ...)
+        end
+        return true
+    end
+    return false
+end
+
+local function restoreHorseControlsHook()
+    horseDesiredDir = nil
+    if horseControls and origGetMoveVector then
+        pcall(function() horseControls.GetMoveVector = origGetMoveVector end)
+        origGetMoveVector = nil
+        horseControls = nil
+    end
+end
 
 local function setSprint(on)
     on = on and true or false
@@ -208,6 +260,7 @@ local function setSprint(on)
 end
 
 local function stopHorseMotion()
+    horseDesiredDir = nil
     local h = hum()
     local seat = h and h.SeatPart
     if seat then
@@ -232,40 +285,37 @@ local function stopHorseMotion()
 end
 
 local function steerHorseToward(targetPos)
-    local h = hum()
-    local seat = h and h.SeatPart
-    if not seat then return false end
-    local flatDir = Vector3.new(targetPos.X - seat.Position.X, 0, targetPos.Z - seat.Position.Z)
-    if flatDir.Magnitude < 1.5 then return false end
+    local r, h = hrp(), hum()
+    if not r or not h then return false end
+    local seat = h.SeatPart
+    local origin = seat and seat.Position or r.Position
+    local flatDir = Vector3.new(targetPos.X - origin.X, 0, targetPos.Z - origin.Z)
+    if flatDir.Magnitude < 1.5 then
+        horseDesiredDir = nil
+        return false
+    end
     local unitDir = flatDir.Unit
 
-    -- 1. ถ้าม้าเป็น VehicleSeat -> ขับด้วย ThrottleFloat / SteerFloat
-    if seat:IsA("VehicleSeat") then
-        local look = Vector3.new(seat.CFrame.LookVector.X, 0, seat.CFrame.LookVector.Z)
-        local steer = 0
-        if look.Magnitude > 0.05 then
-            local crossY = look.Unit:Cross(unitDir).Y
-            steer = math.clamp(-crossY * 2.2, -1, 1)
+    -- วิธีจริงตาม decompiled HorseRideClient: ส่งทิศโลกผ่าน PlayerModule:GetControls():GetMoveVector()
+    ensureHorseControlsHook()
+    horseDesiredDir = unitDir
+
+    -- fallback เผื่อ PlayerModule ยังไม่พร้อม
+    if not origGetMoveVector then
+        if seat and seat:IsA("VehicleSeat") then
+            local look = Vector3.new(seat.CFrame.LookVector.X, 0, seat.CFrame.LookVector.Z)
+            local steer = 0
+            if look.Magnitude > 0.05 then
+                local crossY = look.Unit:Cross(unitDir).Y
+                steer = math.clamp(-crossY * 2.2, -1, 1)
+            end
+            pcall(function()
+                seat.ThrottleFloat = 1
+                seat.SteerFloat = steer
+            end)
         end
-        pcall(function()
-            seat.ThrottleFloat = 1
-            seat.SteerFloat = steer
-        end)
+        pcall(function() h:Move(unitDir, false) end)
     end
-
-    -- 2. ถ้าม้าขับด้วย Humanoid.MoveDirection ของผู้เล่น -> ส่งทิศจริงเข้า h:Move()
-    pcall(function()
-        h:Move(unitDir, false)
-    end)
-
-    -- 3. ถ้าตัวม้าเองมี Humanoid (rig NPC) -> สั่ง horseHum:MoveTo(targetPos) โดยตรง
-    pcall(function()
-        local horseModel = seat:FindFirstAncestorOfClass("Model")
-        local horseHum = horseModel and horseModel:FindFirstChildOfClass("Humanoid")
-        if horseHum and horseHum ~= h then
-            horseHum:MoveTo(targetPos)
-        end
-    end)
 
     setHorseThrottle(true)
     return true
@@ -1815,6 +1865,7 @@ end))
 -- ==========================================
 _G.__THAWORN_SUWANA_STOP = function()
     alive = false
+    restoreHorseControlsHook()
     release()
     pcall(function() RS:UnbindFromRenderStep("ThawornSuwanaFOV") end)
     pcall(function() RS:UnbindFromRenderStep("ThawornSuwanaFishZone") end)
