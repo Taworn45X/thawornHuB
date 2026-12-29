@@ -564,13 +564,15 @@ end
 local function isUnderRoof(pos)
     local p = RaycastParams.new()
     p.FilterType = Enum.RaycastFilterType.Exclude
+    p.RespectCanCollide = true
     local excl = {char()}
     for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
         table.insert(excl, hm)
     end
     p.FilterDescendantsInstances = excl
-    local res = workspace:Raycast(pos + Vector3.new(0, 2.5, 0), Vector3.new(0, 14, 0), p)
-    return res ~= nil
+    local res = workspace:Raycast(pos + Vector3.new(0, 2.5, 0), Vector3.new(0, 9, 0), p)
+    -- นับเฉพาะเพดานบ้านจริงที่อยู่ต่ำเหนือหัวและชนได้ (ไม่นับต้นไม้/hitbox ล่องหน)
+    return res ~= nil and res.Normal.Y < -0.5
 end
 
 local function trySummonHorse(mySeq)
