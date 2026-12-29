@@ -581,39 +581,64 @@ local function trySummonHorse(mySeq)
         existingHorseY[hm] = p and p.Y or -9999
     end
 
-    -- เรียกม้าครั้งเดียว (ห้ามยิง Remote + กด H ซ้ำกัน เพราะ Toggle จะเรียกแล้วเก็บม้าทันที!)
+    -- เรียกม้า (ถ้าม้าเดิมอยู่นอกระยะ Toggle ครั้งแรกจะ "เก็บม้า" -> ตรวจจับแล้ว Toggle ซ้ำ 1 ครั้งเพื่อเรียกมาข้างตัว!)
     if R.HorseMarketReq and R.HorseMarketReq:IsA("RemoteFunction") then
-        setStatus("กำลังเรียกม้า (HorseMarket)...")
-        pcall(function() R.HorseMarketReq:InvokeServer("Toggle") end)
-        local t0 = tick()
-        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t0) < 3.0 do
-            horse = findNearbyHorse(120)
-            if not horse then
-                local r = hrp()
-                if r then
-                    for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
-                        if hm:IsDescendantOf(workspace) then
-                            local pos = pivotPos(hm)
-                            if pos and math.abs(pos.Y - r.Position.Y) <= 22 then
-                                local prevY = existingHorseY[hm]
-                                local isNewOrRaised = (prevY == nil) or (prevY < r.Position.Y - 40)
-                                local riderId = hm:GetAttribute("RiderUserId")
-                                if isNewOrRaised and (riderId == nil or riderId == 0 or riderId == lp.UserId) then
-                                    local prompt = hm:FindFirstChild("RidePrompt", true)
-                                        or hm:FindFirstChildWhichIsA("ProximityPrompt", true)
-                                    local seat = hm:FindFirstChildWhichIsA("VehicleSeat", true)
-                                        or hm:FindFirstChildWhichIsA("Seat", true)
-                                    if prompt or seat then
-                                        horse = {model = hm, pos = pos, prompt = prompt, seat = seat, dist = flatDist(r.Position, pos)}
-                                        break
+        local function scanRaisedHorse(timeoutSec)
+            local t0 = tick()
+            while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t0) < timeoutSec do
+                horse = findNearbyHorse(120)
+                if not horse then
+                    local r = hrp()
+                    if r then
+                        for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
+                            if hm:IsDescendantOf(workspace) then
+                                local pos = pivotPos(hm)
+                                if pos and math.abs(pos.Y - r.Position.Y) <= 22 then
+                                    local prevY = existingHorseY[hm]
+                                    local isNewOrRaised = (prevY == nil) or (prevY < r.Position.Y - 40)
+                                    local riderId = hm:GetAttribute("RiderUserId")
+                                    if isNewOrRaised and (riderId == nil or riderId == 0 or riderId == lp.UserId) then
+                                        local prompt = hm:FindFirstChild("RidePrompt", true)
+                                            or hm:FindFirstChildWhichIsA("ProximityPrompt", true)
+                                        local seat = hm:FindFirstChildWhichIsA("VehicleSeat", true)
+                                            or hm:FindFirstChildWhichIsA("Seat", true)
+                                        if prompt or seat then
+                                            horse = {model = hm, pos = pos, prompt = prompt, seat = seat, dist = flatDist(r.Position, pos)}
+                                            break
+                                        end
                                     end
                                 end
                             end
                         end
                     end
                 end
+                task.wait(0.15)
             end
-            task.wait(0.15)
+        end
+
+        setStatus("กำลังเรียกม้า (HorseMarket)...")
+        local okCall, callRes = pcall(function() return R.HorseMarketReq:InvokeServer("Toggle") end)
+        scanRaisedHorse(1.8)
+
+        -- ถ้าไม่มีม้าโผล่ (อาจเผลอเก็บม้าเก่าที่อยู่นอกระยะ) -> ตรวจจับและ Toggle ซ้ำอีก 1 ครั้ง
+        if not horse and not isSeated() and not Move.cancel and mySeq == Move.seq then
+            local r = hrp()
+            local wasDespawned = false
+            for hm, prevY in pairs(existingHorseY) do
+                if not hm.Parent then
+                    wasDespawned = true; break
+                end
+                local np = pivotPos(hm)
+                if r and prevY > -40 and (not np or np.Y < r.Position.Y - 40) then
+                    wasDespawned = true; break
+                end
+            end
+            if wasDespawned or (okCall and callRes == false) then
+                setStatus("ม้าเก่าอยู่นอกระยะ — กำลังเรียกมาข้างตัว...")
+                task.wait(0.35)
+                pcall(function() R.HorseMarketReq:InvokeServer("Toggle") end)
+                scanRaisedHorse(2.8)
+            end
         end
     else
         setStatus("กำลังกด H เรียกม้า...")
