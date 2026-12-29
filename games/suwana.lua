@@ -394,19 +394,34 @@ local function pivotPos(o)
     return nil
 end
 
+local function isPassengerOnOtherHorse()
+    for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
+        if hm:GetAttribute("PassengerUserId") == lp.UserId and hm:GetAttribute("RiderUserId") ~= lp.UserId then
+            return true
+        end
+    end
+    return false
+end
+
 local function findNearbyHorse(maxDist)
     local r = hrp()
     if not r then return nil end
-    maxDist = maxDist or 65
+    maxDist = maxDist or 120
     local uid = tostring(lp.UserId)
-    local bestOwn, bestAny = nil, nil
-    local dOwn, dAny = maxDist, maxDist
+    local myName = tostring(lp.Name or ""):lower()
+    local myDisp = tostring(lp.DisplayName or ""):lower()
+    local bestOwn, dOwn = nil, maxDist
 
-    for _, inst in ipairs(workspace:GetChildren()) do
-        local nl = tostring(inst.Name or ""):lower()
-        if inst:IsA("Model") and (nl:find("horse") or nl:find("ม้า")) then
+    -- เช็คจาก tag "RideableHorse" ก่อน (ตรงตาม HorseRideClient จริง)
+    local candidates = CollectionService:GetTagged("RideableHorse")
+    if #candidates == 0 then
+        candidates = workspace:GetChildren()
+    end
+
+    for _, inst in ipairs(candidates) do
+        if inst:IsA("Model") and inst:IsDescendantOf(workspace) then
             local pos = pivotPos(inst)
-            -- กรองม้าที่ถูกเก็บใต้ดิน (จาก live dump พบ Y = -187 / -216) และกรองม้าของคนอื่น ("ซ้อนท้าย")
+            -- กรองม้าใต้ดิน (Y = -187 / -216)
             if pos and math.abs(pos.Y - r.Position.Y) <= 22 then
                 local d = flatDist(r.Position, pos)
                 if d <= maxDist then
@@ -415,25 +430,31 @@ local function findNearbyHorse(maxDist)
                     local seat = inst:FindFirstChildWhichIsA("VehicleSeat", true)
                         or inst:FindFirstChildWhichIsA("Seat", true)
                     local actTxt = (prompt and tostring(prompt.ActionText or "")) or ""
+                    local objTxt = (prompt and tostring(prompt.ObjectText or "")) or ""
+                    local objLow = objTxt:lower()
+                    local riderId = inst:GetAttribute("RiderUserId")
+                    local alreadyHasOtherRider = (riderId ~= nil and riderId ~= 0 and riderId ~= lp.UserId)
                     local isPassengerOnly = actTxt:find("ซ้อนท้าย") ~= nil
-                    if (prompt or seat) and not isPassengerOnly then
-                        local isMine = tostring(inst.Name):find(uid, 1, true) ~= nil
-                            or inst:GetAttribute("Owner") == lp.UserId
-                            or inst:GetAttribute("OwnerUserId") == lp.UserId
-                            or actTxt:find("ขี่ม้า") ~= nil
-                        if isMine and d < dOwn then
+
+                    local isMine = tostring(inst.Name):find(uid, 1, true) ~= nil
+                        or inst:GetAttribute("Owner") == lp.UserId
+                        or inst:GetAttribute("OwnerUserId") == lp.UserId
+                        or (myName ~= "" and objLow:find(myName, 1, true) ~= nil)
+                        or (myDisp ~= "" and objLow:find(myDisp, 1, true) ~= nil)
+                        or riderId == lp.UserId
+
+                    -- ห้ามไปนั่งซ้อนท้ายม้าของคนอื่นเด็ดขาด (เช่น ม้าบ้านของ Matubtap)
+                    if isMine and not alreadyHasOtherRider and not isPassengerOnly and (prompt or seat) then
+                        if d < dOwn then
                             dOwn = d
                             bestOwn = {model = inst, pos = pos, prompt = prompt, seat = seat, dist = d}
-                        elseif d < dAny then
-                            dAny = d
-                            bestAny = {model = inst, pos = pos, prompt = prompt, seat = seat, dist = d}
                         end
                     end
                 end
             end
         end
     end
-    return bestOwn or bestAny
+    return bestOwn
 end
 
 local function mountHorseObj(horse, mySeq)
@@ -622,9 +643,15 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
         end
 
         if isSeated() then
-            setSprint(false)
-            setHorseThrottle(true)
-            setStatus(string.format("กำลังขี่ม้าไปเป้าหมาย (อีก %.0f หน่วย)", dTotal))
+            if isPassengerOnOtherHorse() then
+                setStatus("เผลอนั่งซ้อนท้ายม้าคนอื่น — ลงทันทีแล้วเรียกม้าตัวเอง")
+                dismountHorse()
+                usedHorse = false
+            else
+                setSprint(false)
+                setHorseThrottle(true)
+                setStatus(string.format("กำลังขี่ม้าไปเป้าหมาย (อีก %.0f หน่วย)", dTotal))
+            end
         else
             setSprint(dTotal > 20)
             setStatus(string.format("กำลังวิ่งไปเป้าหมาย (อีก %.0f หน่วย)", dTotal))
