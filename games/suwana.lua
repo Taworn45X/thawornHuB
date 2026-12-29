@@ -27,7 +27,7 @@ local Cfg = {
     HuntMonk = false, HuntNaga = false,
     Cultivate = false, CultInterval = 1.5,
     MoveMode = "WalkPath",
-    AutoHorse = true, HorseMinDist = 55,
+    AutoHorse = false, HorseMinDist = 55,
     Ores = {copper = true, iron = true, gold = true, diamond = true, emerald = true},
     Speed = 60, StandBack = 3.5,
     MineExtra = 0.05, WoodLead = 0.0,
