@@ -470,7 +470,48 @@ local function pivotPos(o)
     return nil
 end
 
+local function pickDriverPrompt(horseModel)
+    if not horseModel then return nil end
+    local best = nil
+    for _, pr in ipairs(horseModel:GetDescendants()) do
+        if pr:IsA("ProximityPrompt") and pr.Enabled then
+            local act = tostring(pr.ActionText or "")
+            local nl = tostring(pr.Name or ""):lower()
+            if act:find("ซ้อนท้าย") == nil and not nl:find("passenger") and not nl:find("back") then
+                if nl == "rideprompt" or act:find("ขี่ม้า") ~= nil then
+                    return pr
+                end
+                best = best or pr
+            end
+        end
+    end
+    return best
+end
+
+local function pickDriverSeat(horseModel)
+    if not horseModel then return nil end
+    local fallback = nil
+    for _, s in ipairs(horseModel:GetDescendants()) do
+        if s:IsA("VehicleSeat") then
+            return s
+        elseif s:IsA("Seat") then
+            local nl = tostring(s.Name or ""):lower()
+            if not nl:find("passenger") and not nl:find("back") and not nl:find("rear") and not nl:find("pillion") then
+                fallback = fallback or s
+            end
+        end
+    end
+    return fallback
+end
+
 local function isPassengerOnOtherHorse()
+    local h = hum()
+    if h and h.SeatPart then
+        local sn = tostring(h.SeatPart.Name or ""):lower()
+        if sn:find("passenger") or sn:find("back") or sn:find("rear") or sn:find("pillion") then
+            return true
+        end
+    end
     for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
         if hm:GetAttribute("PassengerUserId") == lp.UserId and hm:GetAttribute("RiderUserId") ~= lp.UserId then
             return true
@@ -501,10 +542,8 @@ local function findNearbyHorse(maxDist)
             if pos and math.abs(pos.Y - r.Position.Y) <= 22 then
                 local d = flatDist(r.Position, pos)
                 if d <= maxDist then
-                    local prompt = inst:FindFirstChild("RidePrompt", true)
-                        or inst:FindFirstChildWhichIsA("ProximityPrompt", true)
-                    local seat = inst:FindFirstChildWhichIsA("VehicleSeat", true)
-                        or inst:FindFirstChildWhichIsA("Seat", true)
+                    local prompt = pickDriverPrompt(inst)
+                    local seat = pickDriverSeat(inst)
                     local actTxt = (prompt and tostring(prompt.ActionText or "")) or ""
                     local objTxt = (prompt and tostring(prompt.ObjectText or "")) or ""
                     local objLow = objTxt:lower()
@@ -546,9 +585,15 @@ local function mountHorseObj(horse, mySeq)
         r, h = hrp(), hum()
         if not r or not h then return false end
         local hp = pivotPos(horse.model) or horse.pos
-        local d = flatDist(r.Position, hp)
-        if d <= 9 then break end
-        h:MoveTo(hp)
+        -- เดินเข้าหาด้านข้าง/หน้าของม้า (กันไปยืนข้างหลังแล้วโดนจับนั่งซ้อนท้าย)
+        local root = horse.model and (horse.model.PrimaryPart or horse.model:FindFirstChild("HumanoidRootPart"))
+        local frontSide = hp
+        if root then
+            frontSide = root.Position + root.CFrame.LookVector * 2.0 + root.CFrame.RightVector * 2.5
+        end
+        local d = flatDist(r.Position, frontSide)
+        if d <= 8 or flatDist(r.Position, hp) <= 7.5 then break end
+        h:MoveTo(frontSide)
         if (tick() - lastCheckT) >= 1.0 then
             if flatDist(r.Position, lastPos) < 1.2 then
                 h.Jump = true
@@ -587,7 +632,9 @@ local function mountHorseObj(horse, mySeq)
         pcall(function() horse.seat:Sit(h) end)
         task.wait(0.3)
     end
+    -- ถ้านั่งเบาะหลัง/ซ้อนท้าย ให้ลงทันทีและคืน false
     if isPassengerOnOtherHorse() then
+        setStatus("นั่งผิดเบาะ (หลังม้า) — ลงอัตโนมัติ")
         dismountHorse()
         return false
     end
