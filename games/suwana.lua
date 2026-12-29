@@ -248,13 +248,28 @@ local function ensureHorseControlsHook()
         end)
         if ok and ctrl and type(ctrl.GetMoveVector) == "function" then
             horseControls = ctrl
-            origGetMoveVector = ctrl.GetMoveVector
-            ctrl.GetMoveVector = function(self, ...)
-                if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
-                    local v = computeCamRelMove(horseDesiredDir)
-                    if v then return v end
+            local targetFn = ctrl.GetMoveVector
+            if type(hookfunction) == "function" then
+                local okH, oldFn = pcall(hookfunction, targetFn, function(self, ...)
+                    if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
+                        local v = computeCamRelMove(horseDesiredDir)
+                        if v then return v end
+                    end
+                    return origGetMoveVector(self, ...)
+                end)
+                if okH and oldFn then
+                    origGetMoveVector = oldFn
                 end
-                return origGetMoveVector(self, ...)
+            end
+            if not origGetMoveVector then
+                origGetMoveVector = targetFn
+                ctrl.GetMoveVector = function(self, ...)
+                    if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
+                        local v = computeCamRelMove(horseDesiredDir)
+                        if v then return v end
+                    end
+                    return origGetMoveVector(self, ...)
+                end
             end
         else
             return false
@@ -264,17 +279,32 @@ local function ensureHorseControlsHook()
     -- รองรับกรณี Roblox สลับ activeController ภายหลัง (เช่น Keyboard <-> TouchThumbstick บน MuMu)
     local curActive = horseControls and horseControls.activeController
     if curActive and curActive ~= horseActiveCtrl and type(curActive.GetMoveVector) == "function" then
-        if horseActiveCtrl and origActiveMoveVec then
+        if horseActiveCtrl and origActiveMoveVec and type(hookfunction) ~= "function" then
             pcall(function() horseActiveCtrl.GetMoveVector = origActiveMoveVec end)
         end
         horseActiveCtrl = curActive
-        origActiveMoveVec = curActive.GetMoveVector
-        curActive.GetMoveVector = function(self, ...)
-            if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
-                local v = computeCamRelMove(horseDesiredDir)
-                if v then return v end
+        local activeTarget = curActive.GetMoveVector
+        if type(hookfunction) == "function" then
+            local okA, oldA = pcall(hookfunction, activeTarget, function(self, ...)
+                if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
+                    local v = computeCamRelMove(horseDesiredDir)
+                    if v then return v end
+                end
+                return origActiveMoveVec(self, ...)
+            end)
+            if okA and oldA then
+                origActiveMoveVec = oldA
             end
-            return origActiveMoveVec(self, ...)
+        end
+        if not origActiveMoveVec then
+            origActiveMoveVec = activeTarget
+            curActive.GetMoveVector = function(self, ...)
+                if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
+                    local v = computeCamRelMove(horseDesiredDir)
+                    if v then return v end
+                end
+                return origActiveMoveVec(self, ...)
+            end
         end
     end
     return true
