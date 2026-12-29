@@ -808,10 +808,22 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
             rp.FilterDescendantsInstances = excl
             local hit = workspace:Raycast(r.Position + Vector3.new(0, 2.5, 0), directDir * 16, rp)
             local horseAim = pos
-            if hit and hit.Normal.Y < 0.6 then
-                local escDir, escLen = findOpenEscapeDir(r.Position)
-                if escDir and escLen > 8 then
-                    horseAim = r.Position + escDir * 30
+            if hit and hit.Normal.Y < 0.45 then
+                -- หลบเฉพาะด้านซ้าย/ขวา (±45°, ±90°) ห้ามเลือกทิศ 180° ข้างหลัง (กันวิ่งไป-กลับไม่จบ!)
+                local baseAng = math.atan2(directDir.Z, directDir.X)
+                local bestDir, bestLen = nil, 0
+                for _, offsetDeg in ipairs({45, -45, 90, -90}) do
+                    local ang = baseAng + math.rad(offsetDeg)
+                    local testDir = Vector3.new(math.cos(ang), 0, math.sin(ang))
+                    local tr = workspace:Raycast(r.Position + Vector3.new(0, 2.5, 0), testDir * 28, rp)
+                    local len = tr and (tr.Position - r.Position).Magnitude or 28
+                    if len > bestLen then
+                        bestLen = len
+                        bestDir = testDir
+                    end
+                end
+                if bestDir and bestLen > 6 then
+                    horseAim = r.Position + bestDir * 30
                 end
                 if R.HorseJump then pcall(function() R.HorseJump:FireServer() end) end
             elseif h:GetState() == Enum.HumanoidStateType.Swimming then
