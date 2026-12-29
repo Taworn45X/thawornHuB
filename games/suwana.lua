@@ -391,6 +391,7 @@ local function stopHorseMotion()
     setHorseThrottle(false)
 end
 
+local lastWRefreshT = 0
 local function steerHorseToward(targetPos)
     local r, h = hrp(), hum()
     if not r or not h then return false end
@@ -404,7 +405,6 @@ local function steerHorseToward(targetPos)
     local unitDir = flatDir.Unit
 
     -- หัน yaw ของ CurrentCamera ตรงหาจุดหมาย + กด W เสมอ (และส่ง GetMoveVector ควบคู่ถ้า hook ติด)
-    -- เพราะกล้องหันตรงหา unitDir อยู่แล้ว ทิศ W จึงตรงกับ horseDesiredDir 100% ไม่ขัดกัน!
     local cam = workspace.CurrentCamera
     if cam then
         local cp = cam.CFrame.Position
@@ -417,15 +417,9 @@ local function steerHorseToward(targetPos)
     if ensureHorseControlsHook() then
         horseDesiredDir = unitDir
     end
-    pcall(function() h:Move(unitDir, false) end)
-    if seat and seat:IsA("VehicleSeat") then
-        pcall(function()
-            seat.ThrottleFloat = 1
-            seat.SteerFloat = 0
-        end)
-    end
-    -- ถ้ารถ/ม้ายังไม่ขยับ (เช่น ปุ่ม W ถูกกดตอนกำลังขึ้นม้าแล้วเกมกลืนอินพุต) ให้รีเฟรช W ใหม่
-    if r.AssemblyLinearVelocity.Magnitude < 1.5 and horseKeys.W then
+    -- รีเฟรชปุ่ม W แค่ทุก 1.5 วินาทีเมื่อความเร็วเป็นศูนย์ (ห้ามรีเฟรชทุก 0.08s เพราะม้าจะออกตัวไม่ได้)
+    if r.AssemblyLinearVelocity.Magnitude < 1.0 and horseKeys.W and (tick() - lastWRefreshT) >= 1.5 then
+        lastWRefreshT = tick()
         setHorseKey("W", false)
     end
     setHorseKey("A", false)
@@ -619,27 +613,25 @@ local function mountHorseObj(horse, mySeq)
             pcall(fireproximityprompt, horse.prompt)
         end
         local w0 = tick()
-        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and (tick() - w0) < 0.6 do
+        while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and (tick() - w0) < 0.7 do
             task.wait(0.08)
         end
         if not isSeated() and not Move.cancel and mySeq == Move.seq and VIM then
+            local kc = horse.prompt.KeyboardKeyCode
+            if not kc or kc == Enum.KeyCode.Unknown then kc = Enum.KeyCode.F end
             pcall(function()
-                VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-                task.wait(0.08)
-                VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                VIM:SendKeyEvent(true, kc, false, game)
+                task.wait(0.12)
+                VIM:SendKeyEvent(false, kc, false, game)
             end)
         end
     end
 
     local waitT = tick()
-    while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and (tick() - waitT) < 1.0 do
+    while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and (tick() - waitT) < 1.2 do
         task.wait(0.1)
     end
-
-    if not isSeated() and not Move.cancel and mySeq == Move.seq and horse.seat and h then
-        pcall(function() horse.seat:Sit(h) end)
-        task.wait(0.3)
-    end
+    -- ห้ามเรียก horse.seat:Sit(h) เองบน client เด็ดขาด เพราะจะนั่งหลอกโดยไม่มีระบบขับม้าจากเซิร์ฟเวอร์!
     -- ถ้านั่งเบาะหลัง/ซ้อนท้าย ให้ลงทันทีและคืน false
     if isPassengerOnOtherHorse() then
         setStatus("นั่งผิดเบาะ (หลังม้า) — ลงอัตโนมัติ")
