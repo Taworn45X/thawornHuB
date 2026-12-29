@@ -239,15 +239,42 @@ local function computeCamRelMove(dir)
     return Vector3.new(dir:Dot(uRight), 0, -dir:Dot(uLook))
 end
 
+local function findGameControlModule()
+    -- 1. ลอง require(PlayerModule):GetControls() ปกติก่อน
+    local ok, ctrl = pcall(function()
+        local ps = lp:FindFirstChild("PlayerScripts")
+        if not ps then return nil end
+        local pm = ps:FindFirstChild("PlayerModule") or ps:WaitForChild("PlayerModule", 1)
+        return pm and require(pm):GetControls() or nil
+    end)
+    if ok and ctrl and type(ctrl.GetMoveVector) == "function" then
+        return ctrl
+    end
+    -- 2. Fallback: ถ้า require() ล้มเหลวใน sandbox (เช่น mv=ERR ใน telemetry) -> ค้นหา ControlModule ตัวจริงจาก getgc(true)
+    if type(getgc) == "function" then
+        local okGC, objs = pcall(getgc, true)
+        if okGC and type(objs) == "table" then
+            for i = 1, #objs do
+                local v = objs[i]
+                if type(v) == "table" then
+                    local okCheck, match = pcall(function()
+                        return type(rawget(v, "GetMoveVector")) == "function"
+                            and rawget(v, "activeController") ~= nil
+                    end)
+                    if okCheck and match then
+                        return v
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function ensureHorseControlsHook()
     if not origGetMoveVector then
-        local ok, ctrl = pcall(function()
-            local ps = lp:FindFirstChild("PlayerScripts")
-            if not ps then return nil end
-            local pm = ps:FindFirstChild("PlayerModule") or ps:WaitForChild("PlayerModule", 2)
-            return pm and require(pm):GetControls() or nil
-        end)
-        if ok and ctrl and type(ctrl.GetMoveVector) == "function" then
+        local ctrl = findGameControlModule()
+        if ctrl and type(ctrl.GetMoveVector) == "function" then
             horseControls = ctrl
             local targetFn = ctrl.GetMoveVector
             if type(hookfunction) == "function" then
@@ -375,9 +402,9 @@ local function steerHorseToward(targetPos)
     end
     local unitDir = flatDir.Unit
 
-    -- วิธีตรงที่สุดและผ่านการยืนยันจาก telemetry (horse_rt_debug):
-    -- หัน yaw ของ CurrentCamera ตรงหาจุดหมาย + กด W อย่างเดียว (ไม่พึ่ง PlayerModule ที่ fail ใน sandbox, ไม่กด A/S/D ที่ทำให้หมุนวน)
-    horseDesiredDir = nil
+    -- 1. ลองใช้ ControlModule ตัวจริง (หาจาก require หรือ getgc(true)) — ทำงานได้แม้หน้าต่างไม่โฟกัส / Touch mode บน MuMu
+    local hooked = ensureHorseControlsHook()
+    -- 2. หัน yaw ของ CurrentCamera ตรงหาจุดหมายเสมอ
     local cam = workspace.CurrentCamera
     if cam then
         local cp = cam.CFrame.Position
@@ -387,10 +414,16 @@ local function steerHorseToward(targetPos)
             cam.CFrame = CFrame.lookAt(cp, aim)
         end)
     end
-    setHorseKey("A", false)
-    setHorseKey("D", false)
-    setHorseKey("S", false)
-    setHorseKey("W", true)
+    if hooked then
+        horseDesiredDir = unitDir
+        releaseHorseKeys()
+    else
+        horseDesiredDir = nil
+        setHorseKey("A", false)
+        setHorseKey("D", false)
+        setHorseKey("S", false)
+        setHorseKey("W", true)
+    end
     setHorseThrottle(true)
     return true
 end
