@@ -27,7 +27,7 @@ local Cfg = {
     HuntMonk = false, HuntNaga = false,
     Cultivate = false, CultInterval = 1.5,
     MoveMode = "WalkPath",
-    AutoHorse = false, HorseMinDist = 55,
+    AutoHorse = true, HorseMinDist = 55,
     Ores = {copper = true, iron = true, gold = true, diamond = true, emerald = true},
     Speed = 60, StandBack = 3.5,
     MineExtra = 0.05, WoodLead = 0.0,
@@ -189,7 +189,7 @@ local function isSeated()
     local c = char()
     if c then
         local ph = c:GetAttribute("HorseMountPhase")
-        if ph == "Mount" or ph == "Riding" then return true end
+        if ph == "Mount" or ph == "Ride" or ph == "Riding" then return true end
     end
     for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
         if hm:GetAttribute("RiderUserId") == lp.UserId then return true end
@@ -375,20 +375,29 @@ local function steerHorseToward(targetPos)
     end
     local unitDir = flatDir.Unit
 
-    -- วิธีจริงตาม decompiled HorseRideClient: ส่งทิศโลกแบบ analog ผ่าน GetMoveVector (ใช้ W/A/S/D เฉพาะเมื่อ hook ไม่ติด)
+    -- วิธีจริงตาม telemetry (horse_rt_debug):
+    -- 1. ถ้า hook PlayerModule ได้ -> ใช้ analog vector ตรง
+    -- 2. ถ้า require(PlayerModule) fail ใน sandbox -> หัน yaw ของ CurrentCamera ตรงหา waypoint แล้วกด W อย่างเดียว!
+    --    (ห้ามกด A/S/D เพราะเมื่อกล้องหมุนตามม้าจะเกิดวงจรวิ่งวน 360 องศา)
     local hooked = ensureHorseControlsHook()
-    horseDesiredDir = unitDir
-
-    if not hooked then
-        local rel = computeCamRelMove(unitDir)
-        if rel then
-            setHorseKey("W", rel.Z < -0.25)
-            setHorseKey("S", rel.Z > 0.25)
-            setHorseKey("A", rel.X < -0.25)
-            setHorseKey("D", rel.X > 0.25)
-        end
-    else
+    if hooked then
+        horseDesiredDir = unitDir
         releaseHorseKeys()
+    else
+        horseDesiredDir = nil
+        local cam = workspace.CurrentCamera
+        if cam then
+            local cp = cam.CFrame.Position
+            local curLookY = cam.CFrame.LookVector.Y
+            local aim = Vector3.new(cp.X + unitDir.X * 20, cp.Y + curLookY * 20, cp.Z + unitDir.Z * 20)
+            pcall(function()
+                cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cp, aim), 0.35)
+            end)
+        end
+        setHorseKey("A", false)
+        setHorseKey("D", false)
+        setHorseKey("S", false)
+        setHorseKey("W", true)
     end
 
     setHorseThrottle(true)
