@@ -561,10 +561,28 @@ local function mountHorseObj(horse, mySeq)
     return isSeated()
 end
 
+local function isUnderRoof(pos)
+    local p = RaycastParams.new()
+    p.FilterType = Enum.RaycastFilterType.Exclude
+    local excl = {char()}
+    for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
+        table.insert(excl, hm)
+    end
+    p.FilterDescendantsInstances = excl
+    local res = workspace:Raycast(pos + Vector3.new(0, 2.5, 0), Vector3.new(0, 14, 0), p)
+    return res ~= nil
+end
+
 local function trySummonHorse(mySeq)
     if not Cfg.AutoHorse or isSeated() then return isSeated() end
     if not alive or Move.cancel or mySeq ~= Move.seq then return false end
     if (tick() - lastHorseFailT) < 20 then return false end
+    local r0 = hrp()
+    -- ห้ามเรียก/ขี่ม้าในบ้านหรือใต้หลังคา (กันม้าติดในบ้าน/หีบเก็บของ)
+    if r0 and isUnderRoof(r0.Position) then
+        setStatus("อยู่ในบ้าน/ใต้หลังคา — เดินออกข้างนอกก่อนเรียกม้า")
+        return false
+    end
 
     -- 1. ถ้ามีม้าอยู่ใกล้ๆ แล้ว เดินไปขึ้นเลยไม่ต้องเรียกซ้ำ
     local horse = findNearbyHorse(90)
@@ -724,6 +742,10 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
         if isSeated() then
             if isPassengerOnOtherHorse() then
                 setStatus("เผลอนั่งซ้อนท้ายม้าคนอื่น — ลงทันทีแล้วเรียกม้าตัวเอง")
+                dismountHorse()
+                usedHorse = false
+            elseif isUnderRoof(r.Position) then
+                setStatus("อยู่ใต้หลังคา/ในบ้าน — ลงม้าเดินออกทางประตูก่อน")
                 dismountHorse()
                 usedHorse = false
             else
