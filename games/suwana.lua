@@ -375,31 +375,22 @@ local function steerHorseToward(targetPos)
     end
     local unitDir = flatDir.Unit
 
-    -- วิธีจริงตาม telemetry (horse_rt_debug):
-    -- 1. ถ้า hook PlayerModule ได้ -> ใช้ analog vector ตรง
-    -- 2. ถ้า require(PlayerModule) fail ใน sandbox -> หัน yaw ของ CurrentCamera ตรงหา waypoint แล้วกด W อย่างเดียว!
-    --    (ห้ามกด A/S/D เพราะเมื่อกล้องหมุนตามม้าจะเกิดวงจรวิ่งวน 360 องศา)
-    local hooked = ensureHorseControlsHook()
-    if hooked then
-        horseDesiredDir = unitDir
-        releaseHorseKeys()
-    else
-        horseDesiredDir = nil
-        local cam = workspace.CurrentCamera
-        if cam then
-            local cp = cam.CFrame.Position
-            local curLookY = cam.CFrame.LookVector.Y
-            local aim = Vector3.new(cp.X + unitDir.X * 20, cp.Y + curLookY * 20, cp.Z + unitDir.Z * 20)
-            pcall(function()
-                cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cp, aim), 0.35)
-            end)
-        end
-        setHorseKey("A", false)
-        setHorseKey("D", false)
-        setHorseKey("S", false)
-        setHorseKey("W", true)
+    -- วิธีตรงที่สุดและผ่านการยืนยันจาก telemetry (horse_rt_debug):
+    -- หัน yaw ของ CurrentCamera ตรงหาจุดหมาย + กด W อย่างเดียว (ไม่พึ่ง PlayerModule ที่ fail ใน sandbox, ไม่กด A/S/D ที่ทำให้หมุนวน)
+    horseDesiredDir = nil
+    local cam = workspace.CurrentCamera
+    if cam then
+        local cp = cam.CFrame.Position
+        local curLookY = cam.CFrame.LookVector.Y
+        local aim = Vector3.new(cp.X + unitDir.X * 25, cp.Y + curLookY * 25, cp.Z + unitDir.Z * 25)
+        pcall(function()
+            cam.CFrame = CFrame.lookAt(cp, aim)
+        end)
     end
-
+    setHorseKey("A", false)
+    setHorseKey("D", false)
+    setHorseKey("S", false)
+    setHorseKey("W", true)
     setHorseThrottle(true)
     return true
 end
@@ -739,6 +730,8 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
 
     local useHorse = (allowHorse ~= false) and Cfg.AutoHorse
     local initDist = flatDist(r.Position, pos)
+    -- คำนวณ timeout ตามระยะทางจริง (กันหมดเวลากลางทางตอนอยู่ไกล เช่น 5,500 studs)
+    timeout = math.max(timeout or 60, initDist / 12 + 30)
     local usedHorse = false
     if useHorse and initDist > (Cfg.HorseMinDist or 55) then
         setStatus(string.format("เรียกม้าเดินทาง (อีก %.0f หน่วย)...", initDist))
@@ -757,14 +750,15 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
             return true
         end
 
-        -- ตรวจจับการเดิน/ขี่ม้าหมุนวนเป็นวงกลม (ระยะห่างจากจุดหมายไม่ลดลงเลยใน 4.0 วิ)
-        if dTotal < bestProgressDist - 4 then
+        -- ตรวจจับการเดิน/ขี่ม้าหมุนวนเป็นวงกลม (ระยะห่างจากจุดหมายไม่ลดลงเลย)
+        local progWindow = isSeated() and 8.0 or 4.0
+        if dTotal < bestProgressDist - 6 then
             bestProgressDist = dTotal
             lastProgressT = tick()
-        elseif (tick() - lastProgressT) >= 4.0 then
+        elseif (tick() - lastProgressT) >= progWindow then
             lastProgressT = tick()
             if isSeated() then
-                setStatus("ม้าวิ่งวนไม่เข้าใกล้จุดหมาย — ลงม้าเดินต่อ")
+                setStatus("ม้าไม่เข้าใกล้จุดหมาย — ลงม้าเดินต่อ")
                 dismountHorse()
                 usedHorse = false
                 stuckCount = 0
@@ -800,9 +794,35 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
             goal = Vector3.new(nx, groundY(nx, nz, r.Position.Y) + 2, nz)
         end
 
-        local wps = computeSmartPath(r.Position, goal)
+        if isSeated() then
+            -- ตอนขี่ม้า: วิ่งตรงหาจุดหมายจริงโดยใช้ long-range aim (ไม่วนรอบ waypoint 4 studs ใกล้ตัว)
+            -- ถ้าข้างหน้ามีกำแพง/สิ่งกีดขวางภายใน 16 studs ให้หันหลบทางโล่งและกระโดด
+            local directDir = Vector3.new(pos.X - r.Position.X, 0, pos.Z - r.Position.Z).Unit
+            local rp = RaycastParams.new()
+            rp.FilterType = Enum.RaycastFilterType.Exclude
+            rp.RespectCanCollide = true
+            local excl = {char()}
+            for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
+                table.insert(excl, hm)
+            end
+            rp.FilterDescendantsInstances = excl
+            local hit = workspace:Raycast(r.Position + Vector3.new(0, 2.5, 0), directDir * 16, rp)
+            local horseAim = pos
+            if hit and hit.Normal.Y < 0.6 then
+                local escDir, escLen = findOpenEscapeDir(r.Position)
+                if escDir and escLen > 8 then
+                    horseAim = r.Position + escDir * 30
+                end
+                if R.HorseJump then pcall(function() R.HorseJump:FireServer() end) end
+            elseif h:GetState() == Enum.HumanoidStateType.Swimming then
+                if R.HorseJump then pcall(function() R.HorseJump:FireServer() end) end
+            end
+            steerHorseToward(horseAim)
+            task.wait(0.08)
+        else
+            local wps = computeSmartPath(r.Position, goal)
 
-        if #wps < 2 then
+            if #wps < 2 then
             local lastPos = r.Position
             local segT = tick()
             -- ถ้าระยะใกล้ (<= 35 studs เช่น แร่ในถ้ำ) ให้เดินตรงหาเป้าเลย ห้ามหนีไปทางโล่ง!
@@ -936,6 +956,7 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
                     task.wait(0.1)
                 end
                 if needRecompute or stuckCount >= 3 then break end
+            end
             end
         end
     end
