@@ -527,13 +527,42 @@ local function trySummonHorse(mySeq)
 
     if not alive or Move.cancel or mySeq ~= Move.seq then return false end
 
-    -- 2. เรียกม้าครั้งเดียว (ห้ามยิง Remote + กด H ซ้ำกัน เพราะ Toggle จะเรียกแล้วเก็บม้าทันที!)
+    -- 2. บันทึกม้าที่มีอยู่ก่อนเรียก เพื่อจับม้าตัว "ใหม่" ที่เพิ่งเกิดได้แม่น 100% แม้ชื่อ/attribute เปลี่ยน
+    local existingHorses = {}
+    for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
+        existingHorses[hm] = true
+    end
+
+    -- เรียกม้าครั้งเดียว (ห้ามยิง Remote + กด H ซ้ำกัน เพราะ Toggle จะเรียกแล้วเก็บม้าทันที!)
     if R.HorseMarketReq and R.HorseMarketReq:IsA("RemoteFunction") then
         setStatus("กำลังเรียกม้า (HorseMarket)...")
         pcall(function() R.HorseMarketReq:InvokeServer("Toggle") end)
         local t0 = tick()
         while alive and not Move.cancel and mySeq == Move.seq and not isSeated() and not horse and (tick() - t0) < 3.0 do
             horse = findNearbyHorse(120)
+            if not horse then
+                local r = hrp()
+                if r then
+                    for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
+                        if not existingHorses[hm] and hm:IsDescendantOf(workspace) then
+                            local pos = pivotPos(hm)
+                            if pos and math.abs(pos.Y - r.Position.Y) <= 22 then
+                                local riderId = hm:GetAttribute("RiderUserId")
+                                if riderId == nil or riderId == 0 or riderId == lp.UserId then
+                                    local prompt = hm:FindFirstChild("RidePrompt", true)
+                                        or hm:FindFirstChildWhichIsA("ProximityPrompt", true)
+                                    local seat = hm:FindFirstChildWhichIsA("VehicleSeat", true)
+                                        or hm:FindFirstChildWhichIsA("Seat", true)
+                                    if prompt or seat then
+                                        horse = {model = hm, pos = pos, prompt = prompt, seat = seat, dist = flatDist(r.Position, pos)}
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
             task.wait(0.15)
         end
     else
