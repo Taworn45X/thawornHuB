@@ -746,8 +746,14 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
         if #wps < 2 then
             local lastPos = r.Position
             local segT = tick()
-            local escDir, escLen = findOpenEscapeDir(r.Position)
-            local fallbackTarget = (escDir and escLen > 8) and (r.Position + escDir * math.min(escLen - 2, 18)) or goal
+            -- ถ้าระยะใกล้ (<= 35 studs เช่น แร่ในถ้ำ) ให้เดินตรงหาเป้าเลย ห้ามหนีไปทางโล่ง!
+            local fallbackTarget = goal
+            if dTotal > 35 then
+                local escDir, escLen = findOpenEscapeDir(r.Position)
+                if escDir and escLen > 8 then
+                    fallbackTarget = r.Position + escDir * math.min(escLen - 2, 18)
+                end
+            end
             if isSeated() then steerHorseToward(goal) else h:MoveTo(fallbackTarget) end
             while alive and not Move.cancel and (tick() - segT) < 1.2 do
                 r, h = hrp(), hum()
@@ -1085,10 +1091,13 @@ local function mineOnce()
     away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
     local stand = p + away * Cfg.StandBack + Vector3.new(0, 1.5, 0)
     setStatus("ไปที่แร่ " .. tostring(n:GetAttribute("OreId") or "?"))
-    if not goTo(stand, 1.2, 70, false) or not Cfg.Mine or Move.cancel then
-        if Cfg.Mine and not Move.cancel then oreSkipUntil[n] = tick() + 15 end
-        release()
-        return
+    -- ถ้าแร่อยู่ใกล้ (<= 22 studs) ในถ้ำ ให้เดินตรงเข้าหาเลย ไม่ต้องผ่าน Pathfinding กันเดินวน
+    if flatDist(r.Position, p) > 22 then
+        if not goTo(stand, 1.2, 70, false) or not Cfg.Mine or Move.cancel then
+            if Cfg.Mine and not Move.cancel then oreSkipUntil[n] = tick() + 15 end
+            release()
+            return
+        end
     end
     dismountHorse()
 
