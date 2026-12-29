@@ -711,8 +711,9 @@ local function trySummonHorse(mySeq)
 end
 
 -- พิกัดจริงจาก LiveBridge AutoDump (PlaceId 112090289664622)
-local MINE_ENTRANCE_POS = Vector3.new(-963.00, 31.00, -871.00) -- Workspace.MiningCaveEntrance
-local MINE_CORE_POS     = Vector3.new(-1080.00, -3.00, -950.00) -- Workspace.OreSpawnPoints
+local MINE_ENTRANCE_POS = Vector3.new(-963.00, 31.00, -871.00)  -- Workspace.MiningCaveEntrance (เมืองสุวรรณ)
+local MINE_CORE_POS     = Vector3.new(-1080.00, -3.00, -950.00)  -- Workspace.OreSpawnPoints (เมืองสุวรรณ)
+local REDCLIFF_MINE_POS = Vector3.new(-5429.00, 224.22, -3586.30) -- เหมืองผาแดง (RedCliffForge)
 local SELL_NPC_POS      = Vector3.new(-133.22, 16.96, 902.09)   -- Workspace.คนรับขายของ
 local BROOM_POS         = Vector3.new(-130.97, 26.48, -316.12)  -- Workspace.WatThai_2470.20_ที่วางไม้กวาด
 local TEMPLE_SWEEP_POS  = Vector3.new(-180.00, 25.00, -330.00)  -- Workspace.TempleTrashPiles
@@ -1192,20 +1193,32 @@ local function mineOnce()
     end
     local n = nearestOre()
     if not n then
-        -- 2-Stage Smart Mine Travel ใช้พิกัดจริงจาก LiveBridge Dump (MiningCaveEntrance -> OreSpawnPoints)
+        -- เลือกเหมืองที่ใกล้ตัวที่สุด (เหมืองผาแดง vs เมืองสุวรรณ) ไม่วิ่งข้ามแมพ 5,600m!
         local r = hrp()
-        local entrance = findPath({"MiningCaveEntrance"})
-        local ep = pivotPos(entrance) or MINE_ENTRANCE_POS
-        if r and flatDist(r.Position, ep) > 25 and flatDist(r.Position, MINE_CORE_POS) > 120 then
-            setStatus("ยังไม่เจอแร่ — กำลังขี่ม้า/เดินไปปากถ้ำเหมือง...")
-            if not goTo(ep, 10, 120, true) or not Cfg.Mine or Move.cancel then release(); return end
-            dismountHorse()
-            task.wait(0.4)
-            n = nearestOre()
+        if r then
+            local entrance = findPath({"MiningCaveEntrance"})
+            local suwanaEp = pivotPos(entrance) or MINE_ENTRANCE_POS
+            local redCliff = findPath({"RedCliffForge"})
+            local redEp = pivotPos(redCliff) or REDCLIFF_MINE_POS
+            local dSuwana = flatDist(r.Position, suwanaEp)
+            local dRed = flatDist(r.Position, redEp)
+
+            if dRed < dSuwana and dRed > 30 then
+                setStatus(string.format("เหมืองผาแดงใกล้กว่า (%.0f หน่วย) — กำลังไป...", dRed))
+                if not goTo(redEp, 15, nil, true) or not Cfg.Mine or Move.cancel then release(); return end
+                task.wait(0.6)
+                n = nearestOre()
+            elseif dSuwana > 25 and flatDist(r.Position, MINE_CORE_POS) > 120 then
+                setStatus(string.format("กำลังไปปากถ้ำเหมืองเมืองสุวรรณ (%.0f หน่วย)...", dSuwana))
+                if not goTo(suwanaEp, 10, nil, true) or not Cfg.Mine or Move.cancel then release(); return end
+                dismountHorse()
+                task.wait(0.4)
+                n = nearestOre()
+            end
         end
         if not n and Cfg.Mine and not Move.cancel then
             r = hrp()
-            if r and flatDist(r.Position, MINE_CORE_POS) > 20 then
+            if r and flatDist(r.Position, MINE_CORE_POS) > 20 and flatDist(r.Position, MINE_CORE_POS) < 500 then
                 setStatus("ลงม้าแล้ว — เดินเข้าโซนแร่ในเหมือง...")
                 if not goTo(MINE_CORE_POS, 12, 90, false) or not Cfg.Mine or Move.cancel then release(); return end
                 task.wait(0.6)
@@ -1213,7 +1226,7 @@ local function mineOnce()
             end
         end
         if not n then
-            setStatus("ไม่เจอแร่ในเหมือง — รอเกิดใหม่")
+            setStatus("ไม่เจอแร่ใกล้ตัว — รอเกิดใหม่")
             release()
             task.wait(2)
             return
