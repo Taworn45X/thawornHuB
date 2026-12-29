@@ -674,10 +674,8 @@ local function trySummonHorse(mySeq)
                                     local isNewOrRaised = (prevY == nil) or (prevY < r.Position.Y - 40)
                                     local riderId = hm:GetAttribute("RiderUserId")
                                     if isNewOrRaised and (riderId == nil or riderId == 0 or riderId == lp.UserId) then
-                                        local prompt = hm:FindFirstChild("RidePrompt", true)
-                                            or hm:FindFirstChildWhichIsA("ProximityPrompt", true)
-                                        local seat = hm:FindFirstChildWhichIsA("VehicleSeat", true)
-                                            or hm:FindFirstChildWhichIsA("Seat", true)
+                                        local prompt = pickDriverPrompt(hm)
+                                        local seat = pickDriverSeat(hm)
                                         if prompt or seat then
                                             horse = {model = hm, pos = pos, prompt = prompt, seat = seat, dist = flatDist(r.Position, pos)}
                                             break
@@ -816,6 +814,7 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
     end
 
     local stuckCount = 0
+    local horseStuckCount = 0
     local bestProgressDist = initDist
     local lastProgressT = tick()
     while alive and not Move.cancel and mySeq == Move.seq and (tick() - t0) < timeout do
@@ -827,18 +826,31 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
             return true
         end
 
-        -- ตรวจจับการเดิน/ขี่ม้าหมุนวนเป็นวงกลม (ระยะห่างจากจุดหมายไม่ลดลงเลย)
-        local progWindow = isSeated() and 8.0 or 4.0
+        -- ตรวจจับการเดิน/ขี่ม้าหมุนวนเป็นวงกลม (ให้เวลาม้าอ้อมสิ่งกีดขวางมากขึ้น ไม่รีบลงม้า)
+        local progWindow = isSeated() and 14.0 or 4.5
         if dTotal < bestProgressDist - 6 then
             bestProgressDist = dTotal
             lastProgressT = tick()
+            horseStuckCount = 0
         elseif (tick() - lastProgressT) >= progWindow then
             lastProgressT = tick()
             if isSeated() then
-                setStatus("ม้าไม่เข้าใกล้จุดหมาย — ลงม้าเดินต่อ")
-                dismountHorse()
-                usedHorse = false
-                stuckCount = 0
+                horseStuckCount = horseStuckCount + 1
+                if horseStuckCount >= 2 then
+                    setStatus("ม้าติดสิ่งกีดขวางนาน — ลงม้าเดินต่อ")
+                    dismountHorse()
+                    usedHorse = false
+                    horseStuckCount = 0
+                    stuckCount = 0
+                else
+                    setStatus("ม้ากำลังอ้อมสิ่งกีดขวาง...")
+                    if R.HorseJump then pcall(function() R.HorseJump:FireServer() end) end
+                    local eDir, eLen = findOpenEscapeDir(r.Position)
+                    if eDir and eLen > 8 then
+                        steerHorseToward(r.Position + eDir * math.min(eLen - 2, 26))
+                        task.wait(0.6)
+                    end
+                end
             else
                 stuckCount = stuckCount + 1
                 setStatus("เดินวน/ติดสิ่งกีดขวาง — กำลังหาทางใหม่")
@@ -872,42 +884,60 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
         end
 
         if isSeated() then
-            -- ตอนขี่ม้า: วิ่งตรงหาจุดหมายจริงโดยใช้ long-range aim (ไม่วนรอบ waypoint 4 studs ใกล้ตัว)
-            -- ถ้าข้างหน้ามีกำแพง/สิ่งกีดขวางภายใน 16 studs ให้หันหลบทางโล่งและกระโดด
-            local directDir = Vector3.new(pos.X - r.Position.X, 0, pos.Z - r.Position.Z).Unit
-            local rp = RaycastParams.new()
-            rp.FilterType = Enum.RaycastFilterType.Exclude
-            rp.RespectCanCollide = true
-            local excl = {char()}
-            for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
-                table.insert(excl, hm)
-            end
-            rp.FilterDescendantsInstances = excl
-            local hit = workspace:Raycast(r.Position + Vector3.new(0, 2.5, 0), directDir * 16, rp)
-            local horseAim = pos
-            if hit and hit.Normal.Y < 0.45 then
-                -- หลบเฉพาะด้านซ้าย/ขวา (±45°, ±90°) ห้ามเลือกทิศ 180° ข้างหลัง (กันวิ่งไป-กลับไม่จบ!)
-                local baseAng = math.atan2(directDir.Z, directDir.X)
-                local bestDir, bestLen = nil, 0
-                for _, offsetDeg in ipairs({45, -45, 90, -90}) do
-                    local ang = baseAng + math.rad(offsetDeg)
-                    local testDir = Vector3.new(math.cos(ang), 0, math.sin(ang))
-                    local tr = workspace:Raycast(r.Position + Vector3.new(0, 2.5, 0), testDir * 28, rp)
-                    local len = tr and (tr.Position - r.Position).Magnitude or 28
-                    if len > bestLen then
-                        bestLen = len
-                        bestDir = testDir
+            -- ตอนขี่ม้า: ใช้ Pathfinding ระยะสั้น (goal <= 120 studs) พร้อม lookahead 24 studs เพื่ออ้อมบ้าน/เขาตามทางจริง
+            -- ถ้า Pathfinding ล้มเหลวค่อย fallback ไป Raycast สูง 4.5 studs (ไม่ชนเนินหญ้า)
+            local horseWps = computeSmartPath(r.Position, goal)
+            if #horseWps >= 2 then
+                local horseAim = horseWps[#horseWps].Position
+                for la = 2, #horseWps do
+                    if flatDist(r.Position, horseWps[la].Position) >= 24 then
+                        horseAim = horseWps[la].Position
+                        if horseWps[la].Action == Enum.PathWaypointAction.Jump and R.HorseJump then
+                            pcall(function() R.HorseJump:FireServer() end)
+                        end
+                        break
                     end
                 end
-                if bestDir and bestLen > 6 then
-                    horseAim = r.Position + bestDir * 30
+                if h:GetState() == Enum.HumanoidStateType.Swimming and R.HorseJump then
+                    pcall(function() R.HorseJump:FireServer() end)
                 end
-                if R.HorseJump then pcall(function() R.HorseJump:FireServer() end) end
-            elseif h:GetState() == Enum.HumanoidStateType.Swimming then
-                if R.HorseJump then pcall(function() R.HorseJump:FireServer() end) end
+                steerHorseToward(horseAim)
+                task.wait(0.12)
+            else
+                local directDir = Vector3.new(goal.X - r.Position.X, 0, goal.Z - r.Position.Z).Unit
+                local rp = RaycastParams.new()
+                rp.FilterType = Enum.RaycastFilterType.Exclude
+                rp.RespectCanCollide = true
+                local excl = {char()}
+                for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
+                    table.insert(excl, hm)
+                end
+                rp.FilterDescendantsInstances = excl
+                local hit = workspace:Raycast(r.Position + Vector3.new(0, 4.5, 0), directDir * 22, rp)
+                local horseAim = goal
+                if hit and hit.Normal.Y < 0.35 then
+                    local baseAng = math.atan2(directDir.Z, directDir.X)
+                    local bestDir, bestLen = nil, 0
+                    for _, offsetDeg in ipairs({35, -35, 65, -65, 90, -90}) do
+                        local ang = baseAng + math.rad(offsetDeg)
+                        local testDir = Vector3.new(math.cos(ang), 0, math.sin(ang))
+                        local tr = workspace:Raycast(r.Position + Vector3.new(0, 4.5, 0), testDir * 30, rp)
+                        local len = tr and (tr.Position - r.Position).Magnitude or 30
+                        if len > bestLen then
+                            bestLen = len
+                            bestDir = testDir
+                        end
+                    end
+                    if bestDir and bestLen > 8 then
+                        horseAim = r.Position + bestDir * 28
+                    end
+                    if R.HorseJump then pcall(function() R.HorseJump:FireServer() end) end
+                elseif h:GetState() == Enum.HumanoidStateType.Swimming then
+                    if R.HorseJump then pcall(function() R.HorseJump:FireServer() end) end
+                end
+                steerHorseToward(horseAim)
+                task.wait(0.1)
             end
-            steerHorseToward(horseAim)
-            task.wait(0.08)
         else
             local wps = computeSmartPath(r.Position, goal)
 
@@ -1236,22 +1266,20 @@ local function mineOnce()
     end
     local n = nearestOre()
     if not n then
-        -- เลือกเหมืองที่ใกล้ตัวที่สุด (เหมืองผาแดง vs เมืองสุวรรณ) ไม่วิ่งข้ามแมพ 5,600m!
+        -- ไปปากถ้ำเหมืองเมืองสุวรรณเสมอ (RedCliffForge คือช่างตีเหล็กผาแดง ไม่ใช่เหมืองแร่)
         local r = hrp()
         if r then
             local entrance = findPath({"MiningCaveEntrance"})
             local suwanaEp = pivotPos(entrance) or MINE_ENTRANCE_POS
-            local redCliff = findPath({"RedCliffForge"})
-            local redEp = pivotPos(redCliff) or REDCLIFF_MINE_POS
             local dSuwana = flatDist(r.Position, suwanaEp)
-            local dRed = flatDist(r.Position, redEp)
+            local dCore = flatDist(r.Position, MINE_CORE_POS)
 
-            if dRed < dSuwana and dRed > 30 then
-                setStatus(string.format("เหมืองผาแดงใกล้กว่า (%.0f หน่วย) — กำลังไป...", dRed))
-                if not goTo(redEp, 15, nil, true) or not Cfg.Mine or Move.cancel then release(); return end
+            if dCore <= 160 then
+                setStatus("อยู่ในโซนเหมืองแล้ว — เดินหาแร่ด้านใน...")
+                if not goTo(MINE_CORE_POS, 12, 90, false) or not Cfg.Mine or Move.cancel then release(); return end
                 task.wait(0.6)
                 n = nearestOre()
-            elseif dSuwana > 25 and flatDist(r.Position, MINE_CORE_POS) > 120 then
+            elseif dSuwana > 25 then
                 setStatus(string.format("กำลังไปปากถ้ำเหมืองเมืองสุวรรณ (%.0f หน่วย)...", dSuwana))
                 if not goTo(suwanaEp, 10, nil, true) or not Cfg.Mine or Move.cancel then release(); return end
                 dismountHorse()
