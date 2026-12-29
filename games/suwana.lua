@@ -737,6 +737,8 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
     end
 
     local stuckCount = 0
+    local bestProgressDist = initDist
+    local lastProgressT = tick()
     while alive and not Move.cancel and mySeq == Move.seq and (tick() - t0) < timeout do
         r, h = hrp(), hum()
         if not r or not h then break end
@@ -744,6 +746,25 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
         if dTotal <= stopDist then
             if isSeated() or usedHorse then dismountHorse() end
             return true
+        end
+
+        -- ตรวจจับการเดิน/ขี่ม้าหมุนวนเป็นวงกลม (ระยะห่างจากจุดหมายไม่ลดลงเลยใน 4.0 วิ)
+        if dTotal < bestProgressDist - 4 then
+            bestProgressDist = dTotal
+            lastProgressT = tick()
+        elseif (tick() - lastProgressT) >= 4.0 then
+            lastProgressT = tick()
+            if isSeated() then
+                setStatus("ม้าวิ่งวนไม่เข้าใกล้จุดหมาย — ลงม้าเดินต่อ")
+                dismountHorse()
+                usedHorse = false
+                stuckCount = 0
+            else
+                stuckCount = stuckCount + 1
+                setStatus("เดินวน/ติดสิ่งกีดขวาง — กำลังหาทางใหม่")
+                h.Jump = true
+                if stuckCount >= 3 then break end
+            end
         end
 
         if isSeated() then
