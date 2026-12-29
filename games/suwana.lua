@@ -375,16 +375,20 @@ local function steerHorseToward(targetPos)
     end
     local unitDir = flatDir.Unit
 
-    -- วิธีจริงตาม decompiled HorseRideClient: ส่งทิศโลกผ่าน GetMoveVector + กดปุ่ม W/A/S/D จริงควบคู่กัน
-    ensureHorseControlsHook()
+    -- วิธีจริงตาม decompiled HorseRideClient: ส่งทิศโลกแบบ analog ผ่าน GetMoveVector (ใช้ W/A/S/D เฉพาะเมื่อ hook ไม่ติด)
+    local hooked = ensureHorseControlsHook()
     horseDesiredDir = unitDir
 
-    local rel = computeCamRelMove(unitDir)
-    if rel then
-        setHorseKey("W", rel.Z < -0.25)
-        setHorseKey("S", rel.Z > 0.25)
-        setHorseKey("A", rel.X < -0.25)
-        setHorseKey("D", rel.X > 0.25)
+    if not hooked then
+        local rel = computeCamRelMove(unitDir)
+        if rel then
+            setHorseKey("W", rel.Z < -0.25)
+            setHorseKey("S", rel.Z > 0.25)
+            setHorseKey("A", rel.X < -0.25)
+            setHorseKey("D", rel.X > 0.25)
+        end
+    else
+        releaseHorseKeys()
     end
 
     setHorseThrottle(true)
@@ -803,6 +807,14 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
                 end
 
                 local wp = wps[idx]
+                local steerTarget = wp.Position
+                if isSeated() then
+                    -- สำหรับม้า ใช้ lookahead 18 studs เพื่อไม่ให้ม้าเลี้ยววนรอบ waypoint ใกล้ตัว
+                    for la = idx, #wps do
+                        steerTarget = wps[la].Position
+                        if flatDist(r.Position, steerTarget) >= 18 then break end
+                    end
+                end
                 local st = h:GetState()
                 local inWater = (st == Enum.HumanoidStateType.Swimming)
                 local climbing = (wp.Position.Y - r.Position.Y) > 1.8
@@ -813,7 +825,7 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
                         h.Jump = true
                     end
                 end
-                if isSeated() then steerHorseToward(wp.Position) else h:MoveTo(wp.Position) end
+                if isSeated() then steerHorseToward(steerTarget) else h:MoveTo(wp.Position) end
 
                 local wpT = tick()
                 while alive and not Move.cancel and mySeq == Move.seq and (tick() - wpT) < 2.2 do
@@ -823,7 +835,8 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
                         if isSeated() or usedHorse then dismountHorse() end
                         return true
                     end
-                    if flatDist(r.Position, wp.Position) <= 3.5 then
+                    local reachDist = isSeated() and 10 or 3.5
+                    if flatDist(r.Position, wp.Position) <= reachDist then
                         break
                     end
                     -- ช่วยกระโดดขึ้นจากน้ำ/เนินเขาอัตโนมัติระหว่างเดิน
@@ -834,7 +847,7 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
                             h.Jump = true
                         end
                     end
-                    if isSeated() then steerHorseToward(wp.Position) end
+                    if isSeated() then steerHorseToward(steerTarget) end
                     if (tick() - lastCheckT) >= 1.2 then
                         if flatDist(r.Position, lastCheckPos) < 1.5 then
                             stuckCount = stuckCount + 1
