@@ -402,9 +402,8 @@ local function steerHorseToward(targetPos)
     end
     local unitDir = flatDir.Unit
 
-    -- 1. ลองใช้ ControlModule ตัวจริง (หาจาก require หรือ getgc(true)) — ทำงานได้แม้หน้าต่างไม่โฟกัส / Touch mode บน MuMu
-    local hooked = ensureHorseControlsHook()
-    -- 2. หัน yaw ของ CurrentCamera ตรงหาจุดหมายเสมอ
+    -- หัน yaw ของ CurrentCamera ตรงหาจุดหมาย + กด W เสมอ (และส่ง GetMoveVector ควบคู่ถ้า hook ติด)
+    -- เพราะกล้องหันตรงหา unitDir อยู่แล้ว ทิศ W จึงตรงกับ horseDesiredDir 100% ไม่ขัดกัน!
     local cam = workspace.CurrentCamera
     if cam then
         local cp = cam.CFrame.Position
@@ -414,16 +413,13 @@ local function steerHorseToward(targetPos)
             cam.CFrame = CFrame.lookAt(cp, aim)
         end)
     end
-    if hooked then
+    if ensureHorseControlsHook() then
         horseDesiredDir = unitDir
-        releaseHorseKeys()
-    else
-        horseDesiredDir = nil
-        setHorseKey("A", false)
-        setHorseKey("D", false)
-        setHorseKey("S", false)
-        setHorseKey("W", true)
     end
+    setHorseKey("A", false)
+    setHorseKey("D", false)
+    setHorseKey("S", false)
+    setHorseKey("W", true)
     setHorseThrottle(true)
     return true
 end
