@@ -1250,7 +1250,20 @@ local function mineTimeOf(node)
     return (ore and ore.mineTime) or 1
 end
 local function nodeAlive(n)
-    return n and n.Parent and CollectionService:HasTag(n, "MiningOre") and ((n:GetAttribute("HP") or 1) > 0)
+    if not n or not n.Parent or not n:IsDescendantOf(workspace) then return false end
+    if not CollectionService:HasTag(n, "MiningOre") then return false end
+    local hp = n:GetAttribute("HP")
+    if hp ~= nil and hp <= 0 then return false end
+    if n:GetAttribute("Depleted") == true or n:GetAttribute("Broken") == true then return false end
+    if n:IsA("BasePart") then
+        return n.Transparency < 0.99
+    end
+    for _, d in ipairs(n:GetDescendants()) do
+        if d:IsA("BasePart") and d.Transparency < 0.99 then
+            return true
+        end
+    end
+    return false
 end
 local oreSkipUntil = setmetatable({}, {__mode = "k"})
 local function nearestOre()
@@ -1373,7 +1386,7 @@ local function mineOnce()
         if curHP ~= lastHP then
             lastHP = curHP
             lastHPT = tick()
-        elseif (tick() - lastHPT) >= 4.5 then
+        elseif (tick() - lastHPT) >= 2.8 then
             oreSkipUntil[n] = tick() + 15
             setStatus("HP แร่ไม่ลด — ข้ามไปก้อนถัดไป")
             break
@@ -1382,10 +1395,14 @@ local function mineOnce()
             pick = equip(isPick)
         end
         holdAt(stand, p)
+        if not nodeAlive(n) then break end
         setStatus("ขุดแร่ " .. tostring(n:GetAttribute("OreId") or "?") .. "  HP " .. tostring(curHP or "?"))
         pcall(function() R.Swing:FireServer(n) end)
         if pick then pcall(function() pick:Activate() end) end
-        task.wait(mineTimeOf(n) + Cfg.MineExtra + 0.03)
+        local waitEnd = tick() + mineTimeOf(n) + Cfg.MineExtra + 0.03
+        while alive and Cfg.Mine and not Move.cancel and nodeAlive(n) and tick() < waitEnd do
+            task.wait(0.1)
+        end
     end
     if not nodeAlive(n) then Stat.mined = Stat.mined + 1 end
     release()
