@@ -417,6 +417,17 @@ local function steerHorseToward(targetPos)
     if ensureHorseControlsHook() then
         horseDesiredDir = unitDir
     end
+    pcall(function() h:Move(unitDir, false) end)
+    if seat and seat:IsA("VehicleSeat") then
+        pcall(function()
+            seat.ThrottleFloat = 1
+            seat.SteerFloat = 0
+        end)
+    end
+    -- ถ้ารถ/ม้ายังไม่ขยับ (เช่น ปุ่ม W ถูกกดตอนกำลังขึ้นม้าแล้วเกมกลืนอินพุต) ให้รีเฟรช W ใหม่
+    if r.AssemblyLinearVelocity.Magnitude < 1.5 and horseKeys.W then
+        setHorseKey("W", false)
+    end
     setHorseKey("A", false)
     setHorseKey("D", false)
     setHorseKey("S", false)
@@ -887,8 +898,8 @@ local function walkPathTo(pos, stopDist, timeout, allowHorse)
         end
 
         if isSeated() then
-            -- ตอนขี่ม้า: คำนวณ Pathfinding แค่ทุก 1.5 วินาที (ไม่ยิงทุก 0.12s จนม้าค้าง) และเริ่มจากระดับพื้น
-            if (tick() - lastHorsePathT) >= 1.5 or #cachedHorseWps < 2 then
+            -- ตอนขี่ม้า: คำนวณ Pathfinding แค่ทุก 1.5 วินาทีเท่านั้น (ห้ามคำนวณซ้ำทุกเฟรมตอน path ว่าง!)
+            if (tick() - lastHorsePathT) >= 1.5 then
                 lastHorsePathT = tick()
                 local startGround = Vector3.new(r.Position.X, groundY(r.Position.X, r.Position.Z, r.Position.Y) + 1.5, r.Position.Z)
                 cachedHorseWps = computeSmartPath(startGround, goal)
