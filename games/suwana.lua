@@ -205,13 +205,45 @@ end
 local lastHorseFailT = 0
 local sprintHeld = false
 local horseControls, origGetMoveVector, horseDesiredDir = nil, nil, nil
+local horseActiveCtrl, origActiveMoveVec = nil, nil
+local horseKeys = {W = false, S = false, A = false, D = false}
+
+local function setHorseKey(keyName, down)
+    down = down and true or false
+    if horseKeys[keyName] == down then return end
+    horseKeys[keyName] = down
+    if VIM then
+        local kc = Enum.KeyCode[keyName]
+        if kc then
+            pcall(function() VIM:SendKeyEvent(down, kc, false, game) end)
+        end
+    end
+end
+
+local function releaseHorseKeys()
+    setHorseKey("W", false)
+    setHorseKey("S", false)
+    setHorseKey("A", false)
+    setHorseKey("D", false)
+end
+
+local function computeCamRelMove(dir)
+    local cam = workspace.CurrentCamera
+    if not cam or not dir or dir.Magnitude < 0.05 then return nil end
+    local cf = cam.CFrame
+    local look = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
+    local right = Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z)
+    if look.Magnitude < 0.01 or right.Magnitude < 0.01 then return nil end
+    local uLook, uRight = look.Unit, right.Unit
+    return Vector3.new(dir:Dot(uRight), 0, -dir:Dot(uLook))
+end
 
 local function ensureHorseControlsHook()
     if origGetMoveVector then return true end
     local ok, ctrl = pcall(function()
         local ps = lp:FindFirstChild("PlayerScripts")
         if not ps then return nil end
-        local pm = ps:FindFirstChild("PlayerModule") or ps:WaitForChild("PlayerModule", 3)
+        local pm = ps:FindFirstChild("PlayerModule") or ps:WaitForChild("PlayerModule", 2)
         return pm and require(pm):GetControls() or nil
     end)
     if ok and ctrl and type(ctrl.GetMoveVector) == "function" then
@@ -219,20 +251,21 @@ local function ensureHorseControlsHook()
         origGetMoveVector = ctrl.GetMoveVector
         ctrl.GetMoveVector = function(self, ...)
             if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
-                local cam = workspace.CurrentCamera
-                if cam then
-                    local cf = cam.CFrame
-                    local look = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
-                    local right = Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z)
-                    if look.Magnitude > 0.01 and right.Magnitude > 0.01 then
-                        local uLook, uRight = look.Unit, right.Unit
-                        local x = horseDesiredDir:Dot(uRight)
-                        local z = -horseDesiredDir:Dot(uLook)
-                        return Vector3.new(x, 0, z)
-                    end
-                end
+                local v = computeCamRelMove(horseDesiredDir)
+                if v then return v end
             end
             return origGetMoveVector(self, ...)
+        end
+        if ctrl.activeController and type(ctrl.activeController.GetMoveVector) == "function" then
+            horseActiveCtrl = ctrl.activeController
+            origActiveMoveVec = horseActiveCtrl.GetMoveVector
+            horseActiveCtrl.GetMoveVector = function(self, ...)
+                if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
+                    local v = computeCamRelMove(horseDesiredDir)
+                    if v then return v end
+                end
+                return origActiveMoveVec(self, ...)
+            end
         end
         return true
     end
@@ -241,10 +274,16 @@ end
 
 local function restoreHorseControlsHook()
     horseDesiredDir = nil
+    releaseHorseKeys()
     if horseControls and origGetMoveVector then
         pcall(function() horseControls.GetMoveVector = origGetMoveVector end)
         origGetMoveVector = nil
         horseControls = nil
+    end
+    if horseActiveCtrl and origActiveMoveVec then
+        pcall(function() horseActiveCtrl.GetMoveVector = origActiveMoveVec end)
+        origActiveMoveVec = nil
+        horseActiveCtrl = nil
     end
 end
 
@@ -261,6 +300,7 @@ end
 
 local function stopHorseMotion()
     horseDesiredDir = nil
+    releaseHorseKeys()
     local h = hum()
     local seat = h and h.SeatPart
     if seat then
@@ -296,25 +336,16 @@ local function steerHorseToward(targetPos)
     end
     local unitDir = flatDir.Unit
 
-    -- วิธีจริงตาม decompiled HorseRideClient: ส่งทิศโลกผ่าน PlayerModule:GetControls():GetMoveVector()
+    -- วิธีจริงตาม decompiled HorseRideClient: ส่งทิศโลกผ่าน GetMoveVector + กดปุ่ม W/A/S/D จริงควบคู่กัน
     ensureHorseControlsHook()
     horseDesiredDir = unitDir
 
-    -- fallback เผื่อ PlayerModule ยังไม่พร้อม
-    if not origGetMoveVector then
-        if seat and seat:IsA("VehicleSeat") then
-            local look = Vector3.new(seat.CFrame.LookVector.X, 0, seat.CFrame.LookVector.Z)
-            local steer = 0
-            if look.Magnitude > 0.05 then
-                local crossY = look.Unit:Cross(unitDir).Y
-                steer = math.clamp(-crossY * 2.2, -1, 1)
-            end
-            pcall(function()
-                seat.ThrottleFloat = 1
-                seat.SteerFloat = steer
-            end)
-        end
-        pcall(function() h:Move(unitDir, false) end)
+    local rel = computeCamRelMove(unitDir)
+    if rel then
+        setHorseKey("W", rel.Z < -0.25)
+        setHorseKey("S", rel.Z > 0.25)
+        setHorseKey("A", rel.X < -0.25)
+        setHorseKey("D", rel.X > 0.25)
     end
 
     setHorseThrottle(true)
