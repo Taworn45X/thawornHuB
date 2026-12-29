@@ -28,6 +28,7 @@ local Cfg = {
     Cultivate = false, CultInterval = 1.5,
     MoveMode = "WalkPath",
     AutoHorse = true, HorseMinDist = 55,
+    CustomMine = {set = false, x = 0, y = 0, z = 0},
     Ores = {copper = true, iron = true, gold = true, diamond = true, emerald = true},
     Speed = 60, StandBack = 3.5,
     MineExtra = 0.05, WoodLead = 0.0,
@@ -1277,15 +1278,26 @@ local function mineOnce()
     end
     local n = nearestOre()
     if not n then
-        -- ไปปากถ้ำเหมืองเมืองสุวรรณเสมอ (RedCliffForge คือช่างตีเหล็กผาแดง ไม่ใช่เหมืองแร่)
+        -- เลือกเหมืองที่ใกล้ตัวที่สุดระหว่าง เหมืองเมืองสุวรรณ กับ พิกัดเหมืองผาแดง/จุดขุดที่บันทึกไว้
         local r = hrp()
         if r then
             local entrance = findPath({"MiningCaveEntrance"})
             local suwanaEp = pivotPos(entrance) or MINE_ENTRANCE_POS
             local dSuwana = flatDist(r.Position, suwanaEp)
             local dCore = flatDist(r.Position, MINE_CORE_POS)
+            local hasCustom = Cfg.CustomMine and Cfg.CustomMine.set
+            local customEp = hasCustom and Vector3.new(Cfg.CustomMine.x, Cfg.CustomMine.y, Cfg.CustomMine.z) or nil
+            local dCustom = customEp and flatDist(r.Position, customEp) or math.huge
 
-            if dCore <= 160 then
+            if hasCustom and dCustom < dSuwana and dCustom < dCore then
+                if dCustom > 25 then
+                    setStatus(string.format("กำลังไปเหมืองที่บันทึกไว้ (%.0f หน่วย)...", dCustom))
+                    if not goTo(customEp, 10, nil, true) or not Cfg.Mine or Move.cancel then release(); return end
+                    dismountHorse()
+                    task.wait(0.6)
+                    n = nearestOre()
+                end
+            elseif dCore <= 160 then
                 setStatus("อยู่ในโซนเหมืองแล้ว — เดินหาแร่ด้านใน...")
                 if not goTo(MINE_CORE_POS, 12, 90, false) or not Cfg.Mine or Move.cancel then release(); return end
                 task.wait(0.6)
@@ -2497,6 +2509,24 @@ farm.slider("ความเร็ว (GroundGlide / Fly)", "Speed", 20, 200, 5,
 farm.slider("ยืนห่างจากเป้าหมาย", "StandBack", 2, 6, 0.5)
 farm.toggle("Noclip (เฉพาะ GroundGlide / Fly)", Cfg, "Noclip", nil, "โหมด WalkPath ไม่ต้องใช้ Noclip")
 farm.toggle("วาร์ปทันที (เสี่ยง)", Cfg, "InstantTP", nil, "ข้ามการเดิน เสี่ยงโดนตรวจจับ ปิดไว้ดีกว่า")
+farm.section("พิกัดเหมืองเพิ่มเติม (เช่น เหมืองผาแดง)")
+farm.button("บันทึกจุดที่ยืนเป็นเหมืองที่ 2 (ผาแดง)", function()
+    local r = hrp()
+    if not r then notify("ไม่พบตัวละคร"); return end
+    Cfg.CustomMine = {
+        set = true,
+        x = math.floor(r.Position.X * 100 + 0.5) / 100,
+        y = math.floor(r.Position.Y * 100 + 0.5) / 100,
+        z = math.floor(r.Position.Z * 100 + 0.5) / 100,
+    }
+    save()
+    notify(string.format("บันทึกเหมืองที่ 2 แล้ว: %.0f, %.0f, %.0f", Cfg.CustomMine.x, Cfg.CustomMine.y, Cfg.CustomMine.z))
+end, T.on)
+farm.button("ล้างพิกัดเหมืองที่ 2 (กลับไปใช้เฉพาะเมืองสุวรรณ)", function()
+    Cfg.CustomMine = {set = false, x = 0, y = 0, z = 0}
+    save()
+    notify("ล้างพิกัดเหมืองที่ 2 แล้ว")
+end)
 farm.section("ตัวกรองแร่")
 for _, id in ipairs({"copper", "iron", "gold", "diamond", "emerald"}) do
     local th = {copper = "ทองแดง", iron = "เหล็ก", gold = "ทอง", diamond = "เพชร", emerald = "มรกต"}
