@@ -93,6 +93,7 @@ local function loadRemotes()
     R.GetBalance = rem("MoneySystem", "GetBalance")
     R.MoneyEvt   = rem("MoneySystem", "MoneyChanged")
     R.BagSync    = rem("ThaiBag", "Remotes", "Sync")
+    R.BagAction  = rem("ThaiBag", "Remotes", "Action")
     R.FishAct    = rem("Fishing", "Remotes", "Action")
     R.FishVis    = rem("Fishing", "Remotes", "Visual")
     -- v2.0 Remotes จาก LiveBridge AutoDump
@@ -939,9 +940,29 @@ local function isAxe(t)
 end
 local function equip(pred)
     local t = findTool(pred)
-    if not t then return nil end
-    if t.Parent ~= char() then local h = hum(); if h then pcall(function() h:EquipTool(t) end); task.wait(0.15) end end
-    return t
+    if t then
+        if t.Parent ~= char() then
+            local h = hum()
+            if h then pcall(function() h:EquipTool(t) end); task.wait(0.15) end
+        end
+        return t
+    end
+    -- Fallback สำหรับระบบ ThaiBag hotbar ของ SUWANA (ช่อง 1 = อีเต้อ)
+    if pred == isPick then
+        if R.BagAction then
+            pcall(function() R.BagAction:FireServer("hot", 1) end)
+        elseif VIM then
+            pcall(function()
+                VIM:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+                task.wait(0.06)
+                VIM:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+            end)
+        end
+        task.wait(0.2)
+        local c = char()
+        return c and c:FindFirstChildOfClass("Tool") or nil
+    end
+    return nil
 end
 
 -- ==========================================
