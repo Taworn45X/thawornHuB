@@ -239,37 +239,45 @@ local function computeCamRelMove(dir)
 end
 
 local function ensureHorseControlsHook()
-    if origGetMoveVector then return true end
-    local ok, ctrl = pcall(function()
-        local ps = lp:FindFirstChild("PlayerScripts")
-        if not ps then return nil end
-        local pm = ps:FindFirstChild("PlayerModule") or ps:WaitForChild("PlayerModule", 2)
-        return pm and require(pm):GetControls() or nil
-    end)
-    if ok and ctrl and type(ctrl.GetMoveVector) == "function" then
-        horseControls = ctrl
-        origGetMoveVector = ctrl.GetMoveVector
-        ctrl.GetMoveVector = function(self, ...)
-            if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
-                local v = computeCamRelMove(horseDesiredDir)
-                if v then return v end
-            end
-            return origGetMoveVector(self, ...)
-        end
-        if ctrl.activeController and type(ctrl.activeController.GetMoveVector) == "function" then
-            horseActiveCtrl = ctrl.activeController
-            origActiveMoveVec = horseActiveCtrl.GetMoveVector
-            horseActiveCtrl.GetMoveVector = function(self, ...)
+    if not origGetMoveVector then
+        local ok, ctrl = pcall(function()
+            local ps = lp:FindFirstChild("PlayerScripts")
+            if not ps then return nil end
+            local pm = ps:FindFirstChild("PlayerModule") or ps:WaitForChild("PlayerModule", 2)
+            return pm and require(pm):GetControls() or nil
+        end)
+        if ok and ctrl and type(ctrl.GetMoveVector) == "function" then
+            horseControls = ctrl
+            origGetMoveVector = ctrl.GetMoveVector
+            ctrl.GetMoveVector = function(self, ...)
                 if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
                     local v = computeCamRelMove(horseDesiredDir)
                     if v then return v end
                 end
-                return origActiveMoveVec(self, ...)
+                return origGetMoveVector(self, ...)
             end
+        else
+            return false
         end
-        return true
     end
-    return false
+
+    -- รองรับกรณี Roblox สลับ activeController ภายหลัง (เช่น Keyboard <-> TouchThumbstick บน MuMu)
+    local curActive = horseControls and horseControls.activeController
+    if curActive and curActive ~= horseActiveCtrl and type(curActive.GetMoveVector) == "function" then
+        if horseActiveCtrl and origActiveMoveVec then
+            pcall(function() horseActiveCtrl.GetMoveVector = origActiveMoveVec end)
+        end
+        horseActiveCtrl = curActive
+        origActiveMoveVec = curActive.GetMoveVector
+        curActive.GetMoveVector = function(self, ...)
+            if horseDesiredDir and horseDesiredDir.Magnitude > 0.05 then
+                local v = computeCamRelMove(horseDesiredDir)
+                if v then return v end
+            end
+            return origActiveMoveVec(self, ...)
+        end
+    end
+    return true
 end
 
 local function restoreHorseControlsHook()
@@ -364,7 +372,7 @@ local function dismountHorse()
         h.Jump = true
     end
     local t0 = tick()
-    while alive and isSeated() and (tick() - t0) < 1.0 do
+    while alive and (isSeated() or (char() and char():GetAttribute("HorseMountPhase") == "Dismount")) and (tick() - t0) < 1.2 do
         task.wait(0.08)
     end
 end
@@ -511,6 +519,10 @@ local function mountHorseObj(horse, mySeq)
         pcall(function() horse.seat:Sit(h) end)
         task.wait(0.3)
     end
+    if isPassengerOnOtherHorse() then
+        dismountHorse()
+        return false
+    end
     return isSeated()
 end
 
@@ -527,10 +539,11 @@ local function trySummonHorse(mySeq)
 
     if not alive or Move.cancel or mySeq ~= Move.seq then return false end
 
-    -- 2. บันทึกม้าที่มีอยู่ก่อนเรียก เพื่อจับม้าตัว "ใหม่" ที่เพิ่งเกิดได้แม่น 100% แม้ชื่อ/attribute เปลี่ยน
-    local existingHorses = {}
+    -- 2. บันทึกตำแหน่ง Y ของม้าที่มีอยู่ก่อนเรียก เพื่อจับได้ทั้ง "ม้าใหม่" และ "ม้าเดิมที่ถูกย้ายจากใต้ดิน (Y=-200) ขึ้นมาบนพื้น"
+    local existingHorseY = {}
     for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
-        existingHorses[hm] = true
+        local p = pivotPos(hm)
+        existingHorseY[hm] = p and p.Y or -9999
     end
 
     -- เรียกม้าครั้งเดียว (ห้ามยิง Remote + กด H ซ้ำกัน เพราะ Toggle จะเรียกแล้วเก็บม้าทันที!)
@@ -544,11 +557,13 @@ local function trySummonHorse(mySeq)
                 local r = hrp()
                 if r then
                     for _, hm in ipairs(CollectionService:GetTagged("RideableHorse")) do
-                        if not existingHorses[hm] and hm:IsDescendantOf(workspace) then
+                        if hm:IsDescendantOf(workspace) then
                             local pos = pivotPos(hm)
                             if pos and math.abs(pos.Y - r.Position.Y) <= 22 then
+                                local prevY = existingHorseY[hm]
+                                local isNewOrRaised = (prevY == nil) or (prevY < r.Position.Y - 40)
                                 local riderId = hm:GetAttribute("RiderUserId")
-                                if riderId == nil or riderId == 0 or riderId == lp.UserId then
+                                if isNewOrRaised and (riderId == nil or riderId == 0 or riderId == lp.UserId) then
                                     local prompt = hm:FindFirstChild("RidePrompt", true)
                                         or hm:FindFirstChildWhichIsA("ProximityPrompt", true)
                                     local seat = hm:FindFirstChildWhichIsA("VehicleSeat", true)
